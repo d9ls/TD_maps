@@ -1,0 +1,1591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Map Tower Defense — Gamla Stan</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; height: 100vh; overflow: hidden; display: flex; }
+
+#game-container { position: relative; flex: 1; }
+#map { width: 100%; height: 100vh; }
+#game-canvas { position: absolute; top: 0; left: 0; pointer-events: none; z-index: 400; }
+#placement-overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 500; display: none; cursor: crosshair; }
+
+#sidebar {
+  width: 220px; min-width: 220px; background: #16213e;
+  display: flex; flex-direction: column; z-index: 1000;
+  border-left: 2px solid #0f3460; overflow-y: auto;
+}
+
+#hud {
+  padding: 14px; background: #0f3460; border-bottom: 2px solid #e94560;
+}
+#hud h2 { color: #e94560; font-size: 15px; margin-bottom: 10px; text-align: center; letter-spacing: 1px; }
+.stat { display: flex; justify-content: space-between; margin: 4px 0; font-size: 13px; }
+.stat-val { font-weight: bold; color: #ffd700; }
+#wave-status { margin-top: 8px; font-size: 12px; color: #aaa; text-align: center; min-height: 18px; }
+
+#tower-panel { padding: 12px; }
+#tower-panel h3 { color: #e94560; font-size: 13px; margin-bottom: 10px; letter-spacing: 1px; }
+
+.tower-btn {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 8px 10px; margin-bottom: 6px;
+  background: #0f3460; border: 1px solid #1a4a7a;
+  color: #eee; font-size: 12px; cursor: pointer; border-radius: 4px;
+  transition: all 0.15s;
+}
+.tower-btn:hover:not(:disabled) { background: #1a5a9a; border-color: #4a9ade; }
+.tower-btn.selected { background: #e94560; border-color: #ff6080; }
+.tower-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.tower-icon { width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0; }
+.tower-info { display: flex; flex-direction: column; flex: 1; }
+.tower-name { font-weight: bold; }
+.tower-cost { color: #ffd700; font-size: 11px; }
+.tower-desc { color: #aaa; font-size: 10px; }
+
+#action-panel { padding: 12px; margin-top: auto; border-top: 1px solid #0f3460; }
+#start-wave-btn {
+  width: 100%; padding: 10px; background: #e94560; border: none;
+  color: white; font-size: 14px; font-weight: bold; cursor: pointer;
+  border-radius: 4px; transition: background 0.15s; letter-spacing: 1px;
+}
+#start-wave-btn:hover:not(:disabled) { background: #ff6070; }
+#start-wave-btn:disabled { background: #555; cursor: not-allowed; }
+
+#cancel-btn {
+  width: 100%; padding: 7px; background: #333; border: 1px solid #555;
+  color: #aaa; font-size: 12px; cursor: pointer; border-radius: 4px;
+  margin-top: 6px; display: none;
+}
+#cancel-btn:hover { background: #444; }
+
+#selected-tower-panel {
+  padding: 12px; background: #0a1628; border-top: 1px solid #0f3460;
+  display: none;
+}
+#selected-tower-panel h4 { color: #ffd700; margin-bottom: 8px; font-size: 12px; }
+.sel-stat { font-size: 11px; color: #ccc; margin: 3px 0; }
+#upgrade-btn {
+  width: 100%; padding: 7px; background: #2a6a2a; border: 1px solid #4a9a4a;
+  color: #7fdf7f; font-size: 12px; cursor: pointer; border-radius: 4px; margin-top: 8px;
+}
+#upgrade-btn:hover:not(:disabled) { background: #3a8a3a; }
+#upgrade-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+#move-tower-btn {
+  width: 100%; padding: 7px; background: #2a4a6a; border: 1px solid #4a7aaa;
+  color: #7fb8df; font-size: 12px; cursor: pointer; border-radius: 4px; margin-top: 4px;
+}
+#move-tower-btn:hover { background: #3a6a9a; }
+#sell-btn {
+  width: 100%; padding: 7px; background: #5a2a2a; border: 1px solid #9a4a4a;
+  color: #df7f7f; font-size: 12px; cursor: pointer; border-radius: 4px; margin-top: 4px;
+}
+#sell-btn:hover { background: #7a3a3a; }
+
+#loading-overlay {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  background: rgba(10,20,40,0.85); z-index: 600;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  pointer-events: none;
+}
+#loading-overlay h2 { color: #e94560; margin-bottom: 16px; }
+.spinner {
+  width: 48px; height: 48px; border: 5px solid #0f3460;
+  border-top-color: #e94560; border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+#loading-msg { margin-top: 14px; color: #aaa; font-size: 13px; }
+
+#overlay-screen {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  background: rgba(0,0,0,0.75); z-index: 700;
+  display: none; flex-direction: column; align-items: center; justify-content: center;
+}
+#overlay-screen h1 { font-size: 48px; margin-bottom: 12px; }
+#overlay-screen p  { color: #ccc; margin-bottom: 24px; font-size: 16px; }
+#overlay-screen button {
+  padding: 12px 32px; font-size: 16px; background: #e94560;
+  border: none; color: white; cursor: pointer; border-radius: 6px; font-weight: bold;
+}
+#overlay-screen button:hover { background: #ff6070; }
+
+.wave-next-info { margin-top: 10px; padding: 8px; background: #0a1628; border-radius: 4px; }
+.wave-next-info h4 { color: #aaa; font-size: 11px; margin-bottom: 4px; }
+.wave-enemies { display: flex; flex-wrap: wrap; gap: 4px; }
+.enemy-badge {
+  padding: 2px 6px; border-radius: 10px; font-size: 10px;
+  font-weight: bold; color: white;
+}
+
+/* Location picker */
+#location-picker {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  background: rgba(8,14,30,0.96); z-index: 800;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 0;
+}
+#location-picker h1 { color: #e94560; font-size: 28px; letter-spacing: 2px; margin-bottom: 6px; }
+#location-picker .subtitle { color: #aaa; font-size: 13px; margin-bottom: 28px; }
+.loc-card {
+  background: #0f2040; border: 1px solid #1a4a7a; border-radius: 8px;
+  padding: 20px 24px; width: 380px; max-width: 90vw;
+}
+.loc-card h3 { color: #ffd700; font-size: 13px; margin-bottom: 12px; letter-spacing: 1px; }
+.search-row { display: flex; gap: 8px; margin-bottom: 8px; }
+#loc-input {
+  flex: 1; padding: 9px 12px; background: #0a1628; border: 1px solid #1a4a7a;
+  color: #eee; font-size: 13px; border-radius: 4px; outline: none;
+}
+#loc-input:focus { border-color: #e94560; }
+#loc-search-btn {
+  padding: 9px 14px; background: #e94560; border: none; color: white;
+  font-size: 13px; cursor: pointer; border-radius: 4px; font-weight: bold;
+  white-space: nowrap;
+}
+#loc-search-btn:hover { background: #ff6070; }
+#loc-search-btn:disabled { background: #555; cursor: not-allowed; }
+#loc-results { margin-top: 6px; max-height: 180px; overflow-y: auto; }
+.loc-result-item {
+  padding: 8px 10px; background: #0a1628; border: 1px solid #1a4060;
+  border-radius: 4px; margin-bottom: 4px; cursor: pointer; font-size: 12px;
+  color: #ccc; transition: background 0.12s;
+}
+.loc-result-item:hover { background: #142a50; color: #fff; }
+.loc-result-item .loc-name { font-weight: bold; color: #eee; }
+.loc-result-item .loc-addr { color: #888; font-size: 11px; margin-top: 2px; }
+#loc-error { color: #e94560; font-size: 12px; margin-top: 6px; display: none; }
+#loc-gps-btn {
+  width: 100%; padding: 9px; background: #0a1628; border: 1px solid #1a4a7a;
+  color: #aaa; font-size: 12px; cursor: pointer; border-radius: 4px; margin-top: 10px;
+  transition: all 0.12s;
+}
+#loc-gps-btn:hover { border-color: #4a9ade; color: #fff; }
+.loc-divider { text-align: center; color: #444; font-size: 11px; margin: 10px 0 6px; }
+#loc-default-btn {
+  width: 100%; padding: 7px; background: transparent; border: 1px solid #333;
+  color: #555; font-size: 11px; cursor: pointer; border-radius: 4px; margin-top: 4px;
+}
+#loc-default-btn:hover { color: #888; border-color: #555; }
+
+/* Saved game card */
+#saved-game-card {
+  background: #0f2040; border: 1px solid #e94560; border-radius: 8px;
+  padding: 16px 20px; width: 380px; max-width: 90vw; margin-bottom: 12px; display: none;
+}
+#saved-game-card h3 { color: #e94560; font-size: 12px; margin-bottom: 10px; letter-spacing: 1px; }
+.save-info { display: flex; justify-content: space-between; align-items: center; }
+.save-details { font-size: 12px; color: #ccc; }
+.save-details strong { color: #ffd700; display: block; margin-bottom: 4px; font-size: 13px; }
+.save-details span { color: #aaa; font-size: 11px; }
+.save-actions { display: flex; flex-direction: column; gap: 5px; }
+#load-game-btn {
+  padding: 8px 16px; background: #e94560; border: none; color: white;
+  font-size: 12px; font-weight: bold; cursor: pointer; border-radius: 4px;
+}
+#load-game-btn:hover { background: #ff6070; }
+#delete-save-btn {
+  padding: 5px 16px; background: transparent; border: 1px solid #444;
+  color: #666; font-size: 11px; cursor: pointer; border-radius: 4px;
+}
+#delete-save-btn:hover { border-color: #888; color: #aaa; }
+
+/* Save button in sidebar */
+#save-game-btn {
+  width: 100%; padding: 7px; background: #0f3460; border: 1px solid #1a4a7a;
+  color: #aaa; font-size: 12px; cursor: pointer; border-radius: 4px; margin-top: 6px;
+  transition: all 0.15s;
+}
+#save-game-btn:hover:not(:disabled) { background: #1a4a7a; color: #fff; }
+#save-game-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.save-flash { color: #4aaa66 !important; }
+</style>
+</head>
+<body>
+
+<div id="game-container">
+  <div id="map"></div>
+  <canvas id="game-canvas"></canvas>
+  <div id="placement-overlay"></div>
+
+  <div id="location-picker">
+    <h1>MAP TOWER DEFENSE</h1>
+    <p class="subtitle">Defend your hometown — choose a location to play</p>
+
+    <div id="saved-game-card">
+      <h3>💾 SAVED GAME</h3>
+      <div class="save-info">
+        <div class="save-details">
+          <strong id="save-location-label"></strong>
+          <span id="save-meta"></span>
+        </div>
+        <div class="save-actions">
+          <button id="load-game-btn" onclick="loadSavedGame()">Continue</button>
+          <button id="delete-save-btn" onclick="deleteSave()">Delete</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="loc-card">
+      <h3>SEARCH ADDRESS</h3>
+      <div class="search-row">
+        <input id="loc-input" type="text" placeholder="E.g. 10 Downing Street, London"
+               onkeydown="if(event.key==='Enter') searchLocation()"/>
+        <button id="loc-search-btn" onclick="searchLocation()">Search</button>
+      </div>
+      <div id="loc-results"></div>
+      <div id="loc-error">No results found. Try a different address.</div>
+      <div class="loc-divider">— or —</div>
+      <button id="loc-gps-btn" onclick="useMyLocation()">📍 Use my current location</button>
+      <button id="loc-default-btn" onclick="useDefaultLocation()">Skip → Gamla Stan, Stockholm</button>
+    </div>
+  </div>
+
+  <div id="loading-overlay" style="display:none">
+    <h2>MAP TOWER DEFENSE</h2>
+    <div class="spinner"></div>
+    <div id="loading-msg">Loading map data...</div>
+  </div>
+  <div id="overlay-screen">
+    <h1 id="overlay-title"></h1>
+    <p id="overlay-msg"></p>
+    <button onclick="restartGame()">Play Again</button>
+  </div>
+</div>
+
+<div id="sidebar">
+  <div id="hud">
+    <h2>MAP TOWER DEFENSE</h2>
+    <div class="stat"><span>Wave</span><span class="stat-val" id="hud-wave">0 / 20</span></div>
+    <div class="stat"><span>Lives</span><span class="stat-val" id="hud-lives">20</span></div>
+    <div class="stat"><span>Gold</span><span class="stat-val" id="hud-gold">150</span></div>
+    <div class="stat"><span>Score</span><span class="stat-val" id="hud-score">0</span></div>
+    <div id="wave-status">Place towers to defend</div>
+  </div>
+
+  <div id="tower-panel">
+    <h3>TOWERS</h3>
+    <button class="tower-btn" data-type="basic" onclick="selectTowerType('basic')">
+      <div class="tower-icon" style="background:#4aaa66"></div>
+      <div class="tower-info">
+        <span class="tower-name">Archer</span>
+        <span class="tower-cost">50 gold</span>
+        <span class="tower-desc">Fast, medium damage</span>
+      </div>
+    </button>
+    <button class="tower-btn" data-type="sniper" onclick="selectTowerType('sniper')">
+      <div class="tower-icon" style="background:#9a44cc"></div>
+      <div class="tower-info">
+        <span class="tower-name">Sniper</span>
+        <span class="tower-cost">100 gold</span>
+        <span class="tower-desc">Long range, high damage</span>
+      </div>
+    </button>
+    <button class="tower-btn" data-type="slow" onclick="selectTowerType('slow')">
+      <div class="tower-icon" style="background:#44aaff"></div>
+      <div class="tower-info">
+        <span class="tower-name">Frost</span>
+        <span class="tower-cost">75 gold</span>
+        <span class="tower-desc">Slows enemies</span>
+      </div>
+    </button>
+    <button class="tower-btn" data-type="splash" onclick="selectTowerType('splash')">
+      <div class="tower-icon" style="background:#cc7744"></div>
+      <div class="tower-info">
+        <span class="tower-name">Cannon</span>
+        <span class="tower-cost">125 gold</span>
+        <span class="tower-desc">Area damage</span>
+      </div>
+    </button>
+    <button class="tower-btn" data-type="poison" onclick="selectTowerType('poison')">
+      <div class="tower-icon" style="background:#77aa44"></div>
+      <div class="tower-info">
+        <span class="tower-name">Poison</span>
+        <span class="tower-cost">90 gold</span>
+        <span class="tower-desc">Damage over time</span>
+      </div>
+    </button>
+
+    <div class="wave-next-info" id="wave-preview">
+      <h4>NEXT WAVE</h4>
+      <div class="wave-enemies" id="wave-preview-enemies"></div>
+    </div>
+  </div>
+
+  <div id="selected-tower-panel">
+    <h4 id="sel-tower-name">Torn</h4>
+    <div class="sel-stat" id="sel-tower-lvl"></div>
+    <div class="sel-stat" id="sel-tower-dmg"></div>
+    <div class="sel-stat" id="sel-tower-range"></div>
+    <div class="sel-stat" id="sel-tower-kills"></div>
+    <button id="upgrade-btn" onclick="upgradeSelectedTower()">Upgrade</button>
+    <button id="move-tower-btn" onclick="startMovingTower()">Move</button>
+    <button id="sell-btn" onclick="sellSelectedTower()">Sell Tower</button>
+  </div>
+
+  <div id="action-panel">
+    <button id="start-wave-btn" onclick="startNextWave()" disabled>Start Wave</button>
+    <button id="cancel-btn" onclick="cancelPlacement()">Cancel (Esc)</button>
+    <button id="save-game-btn" onclick="saveGame()" disabled>💾 Save Game</button>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+'use strict';
+
+// ─── 1. CONFIG ───────────────────────────────────────────────────────────────
+const MAP_CENTER = [59.3250, 18.0710]; // Gamla Stan, Stockholm
+const MAP_ZOOM = 16;
+const GRID = 16;
+
+const TOWER_DEFS = {
+  basic:  { label:'Archer',  cost:50,  dmg:12, range:100, spd:1.2,  projSpd:220, color:'#4aaa66', upgrades:[{cost:60,dmg:18,range:110},{cost:120,dmg:28,range:125}] },
+  sniper: { label:'Sniper',  cost:100, dmg:45, range:220, spd:0.45, projSpd:420, color:'#9a44cc', upgrades:[{cost:100,dmg:70,range:250},{cost:200,dmg:110,range:290}] },
+  slow:   { label:'Frost',   cost:75,  dmg:6,  range:90,  spd:0.9,  projSpd:180, color:'#44aaff', slow:0.45, slowDur:2200, upgrades:[{cost:80,dmg:8,range:105,slow:0.35},{cost:160,dmg:12,range:125,slow:0.25}] },
+  splash: { label:'Cannon',  cost:125, dmg:32, range:115, spd:0.55, projSpd:180, color:'#cc7744', splashR:45, upgrades:[{cost:130,dmg:48,range:125,splashR:55},{cost:250,dmg:75,range:140,splashR:70}] },
+  poison: { label:'Poison',  cost:90,  dmg:4,  range:100, spd:0.8,  projSpd:160, color:'#77aa44', poisonTicks:8, tickMs:500, upgrades:[{cost:90,dmg:6,poisonTicks:10},{cost:180,dmg:10,poisonTicks:12}] },
+};
+
+const ENEMY_DEFS = {
+  basic:   { label:'Basic',    hp:70,  spd:52,  reward:10, color:'#e44444', sz:8  },
+  fast:    { label:'Fast',     hp:35,  spd:130, reward:15, color:'#eeee44', sz:6  },
+  armored: { label:'Armored',  hp:220, spd:38,  reward:25, color:'#888888', sz:10, armor:6 },
+  flying:  { label:'Flying',   hp:90,  spd:85,  reward:20, color:'#4488ee', sz:7,  flying:true },
+  boss:    { label:'Boss',     hp:1100,spd:32,  reward:100,color:'#cc44cc', sz:17 },
+};
+
+const WAVES = [
+  [{t:'basic',n:6,i:1400}],
+  [{t:'basic',n:9,i:1100}],
+  [{t:'basic',n:7,i:1100},{t:'fast',n:4,i:800}],
+  [{t:'fast',n:10,i:700}],
+  [{t:'armored',n:4,i:1800}],
+  [{t:'basic',n:10,i:900},{t:'fast',n:6,i:700}],
+  [{t:'flying',n:8,i:900}],
+  [{t:'armored',n:6,i:1500},{t:'fast',n:8,i:800}],
+  [{t:'basic',n:5,i:800},{t:'boss',n:1,i:0}],
+  [{t:'fast',n:12,i:600},{t:'flying',n:6,i:1000}],
+  [{t:'armored',n:8,i:1200},{t:'basic',n:10,i:900}],
+  [{t:'flying',n:12,i:700},{t:'fast',n:8,i:700}],
+  [{t:'boss',n:2,i:4000},{t:'armored',n:6,i:1400}],
+  [{t:'basic',n:15,i:700},{t:'fast',n:10,i:600}],
+  [{t:'armored',n:10,i:1000},{t:'flying',n:10,i:800}],
+  [{t:'boss',n:2,i:3000},{t:'fast',n:12,i:700},{t:'flying',n:8,i:900}],
+  [{t:'armored',n:12,i:900},{t:'basic',n:15,i:700}],
+  [{t:'boss',n:3,i:3500},{t:'armored',n:8,i:1200}],
+  [{t:'flying',n:15,i:600},{t:'fast',n:15,i:550},{t:'armored',n:10,i:1000}],
+  [{t:'boss',n:4,i:2500},{t:'armored',n:10,i:800},{t:'fast',n:15,i:600},{t:'flying',n:10,i:700}],
+];
+
+// ─── 2. STATE ─────────────────────────────────────────────────────────────────
+let leafMap, canvas, ctx, placementOverlay;
+let mapReady = false, gameStarted = false, roadPixelSetDirty = false;
+
+const roadGraph = { nodes: new Map(), edges: new Map(), routes: [], roadPixelSet: new Set() };
+
+const gs = {
+  phase: 'loading', // loading | prep | wave | gameover | victory
+  gold: 150, lives: 20, wave: 0, score: 0,
+  enemies: new Map(), towers: new Map(), projectiles: new Map(),
+  selectedTowerType: null, selectedTowerId: null, movingTowerId: null,
+  nextEid: 1, nextTid: 1, nextPid: 1,
+  lastTs: 0,
+};
+
+let mouseX = 0, mouseY = 0;
+let waveSpawner = null; // { groups, activeEnemiesLeft }
+let animFrameId = null;
+
+// ─── 3. LOCATION PICKER ───────────────────────────────────────────────────────
+async function searchLocation() {
+  const q = document.getElementById('loc-input').value.trim();
+  if (!q) return;
+  const btn = document.getElementById('loc-search-btn');
+  btn.disabled = true; btn.textContent = '...';
+  document.getElementById('loc-error').style.display = 'none';
+  document.getElementById('loc-results').innerHTML = '';
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=5&addressdetails=1`;
+    const res = await fetch(url, { headers: { 'Accept-Language': 'en' } });
+    const data = await res.json();
+    if (!data.length) { document.getElementById('loc-error').style.display = 'block'; return; }
+    const container = document.getElementById('loc-results');
+    for (const r of data) {
+      const item = document.createElement('div');
+      item.className = 'loc-result-item';
+      const name = r.name || r.display_name.split(',')[0];
+      const addr = r.display_name;
+      item.innerHTML = `<div class="loc-name">${name}</div><div class="loc-addr">${addr}</div>`;
+      item.onclick = () => startAtLocation(parseFloat(r.lat), parseFloat(r.lon), r.display_name);
+      container.appendChild(item);
+    }
+  } catch(e) {
+    document.getElementById('loc-error').style.display = 'block';
+  } finally {
+    btn.disabled = false; btn.textContent = 'Search';
+  }
+}
+
+function useMyLocation() {
+  if (!navigator.geolocation) { alert('Your browser does not support geolocation.'); return; }
+  const btn = document.getElementById('loc-gps-btn');
+  btn.textContent = '📍 Getting location...'; btn.disabled = true;
+  navigator.geolocation.getCurrentPosition(
+    pos => startAtLocation(pos.coords.latitude, pos.coords.longitude, 'Your location'),
+    () => { btn.textContent = '📍 Use my current location'; btn.disabled = false; alert('Could not get your location.'); }
+  );
+}
+
+function useDefaultLocation() {
+  startAtLocation(MAP_CENTER[0], MAP_CENTER[1], 'Gamla Stan, Stockholm');
+}
+
+function startAtLocation(lat, lng, label) {
+  currentLocationLabel = label;
+  currentLocationLatLng = { lat, lng };
+  document.getElementById('location-picker').style.display = 'none';
+  document.getElementById('loading-overlay').style.display = 'flex';
+  setLoadingMsg(`Loading ${label}...`);
+  if (!leafMap) {
+    initMap(lat, lng);
+    fetchRoadData();
+  } else {
+    leafMap.setView([lat, lng], MAP_ZOOM);
+    fetchRoadData();
+  }
+}
+
+// ─── 4. MAP INIT ──────────────────────────────────────────────────────────────
+function initMap(lat, lng) {
+  const center = (lat && lng) ? [lat, lng] : MAP_CENTER;
+  leafMap = L.map('map', { zoomControl: true }).setView(center, MAP_ZOOM);
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution: '© OpenStreetMap contributors © CARTO', maxZoom: 19
+  }).addTo(leafMap);
+
+  canvas = document.getElementById('game-canvas');
+  ctx = canvas.getContext('2d');
+  placementOverlay = document.getElementById('placement-overlay');
+
+  resizeCanvas();
+  window.addEventListener('resize', () => { resizeCanvas(); roadPixelSetDirty = true; onViewChange(); });
+
+  leafMap.on('movestart', () => { if (gs.phase === 'wave') leafMap.dragging.disable(); });
+  leafMap.on('move zoom', onViewChange);
+  leafMap.on('click', onMapClick);
+
+  placementOverlay.addEventListener('mousemove', e => {
+    const r = canvas.getBoundingClientRect();
+    mouseX = e.clientX - r.left;
+    mouseY = e.clientY - r.top;
+  });
+  placementOverlay.addEventListener('click', onPlacementClick);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') cancelPlacement(); });
+}
+
+function resizeCanvas() {
+  const c = document.getElementById('game-container');
+  canvas.width = c.offsetWidth;
+  canvas.height = c.offsetHeight;
+}
+
+// ─── 4. COORDINATE SYSTEM ─────────────────────────────────────────────────────
+function ll2px(lat, lng) {
+  const p = leafMap.latLngToContainerPoint(L.latLng(lat, lng));
+  return { x: p.x, y: p.y };
+}
+function px2ll(x, y) {
+  const ll = leafMap.containerPointToLatLng(L.point(x, y));
+  return { lat: ll.lat, lng: ll.lng };
+}
+
+function onViewChange() {
+  if (!mapReady) return;
+  for (const [, n] of roadGraph.nodes) { const p = ll2px(n.lat, n.lng); n.x = p.x; n.y = p.y; }
+  for (const [, t] of gs.towers) { const p = ll2px(t.lat, t.lng); t.x = p.x; t.y = p.y; }
+  for (const [, e] of gs.enemies) updateEnemyPx(e);
+  roadPixelSetDirty = true;
+}
+
+// ─── 5. OVERPASS / ROAD GRAPH ─────────────────────────────────────────────────
+function buildOverpassQuery() {
+  const b = leafMap.getBounds().pad(0.05);
+  const bbox = `${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`;
+  const q = `[out:json][timeout:25];(way["highway"~"^(primary|secondary|tertiary|residential|unclassified|living_street|pedestrian|footway|steps|path)$"](${bbox}););out body;>;out skel qt;`;
+  return `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(q)}`;
+}
+
+function getCacheKey() {
+  const b = leafMap.getBounds().pad(0.05);
+  return `mtd_${b.getSouth().toFixed(3)}_${b.getWest().toFixed(3)}_${b.getNorth().toFixed(3)}_${b.getEast().toFixed(3)}`;
+}
+
+async function fetchRoadData() {
+  const key = getCacheKey();
+  let data;
+
+  // 1. Try cache
+  try {
+    const cached = sessionStorage.getItem(key);
+    if (cached) {
+      const parsed = JSON.parse(cached);
+      if (Date.now() - parsed.ts < 600000) data = parsed.data;
+    }
+  } catch(e) { /* ignore cache errors */ }
+
+  // 2. Try Overpass API (10s timeout)
+  if (!data) {
+    setLoadingMsg('Connecting to OpenStreetMap...');
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      const res = await fetch(buildOverpassQuery(), { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      data = await res.json();
+      try { sessionStorage.setItem(key, JSON.stringify({ ts: Date.now(), data })); } catch(e) { /* quota exceeded — ignore */ }
+    } catch(e) {
+      console.warn('Overpass failed, using fallback:', e.message);
+      setLoadingMsg('Map server unavailable — using built-in road data...');
+      await new Promise(r => setTimeout(r, 700));
+      data = getFallbackData();
+    }
+  }
+
+  // 3. Parse → routes → start (always finishes even if parsing throws)
+  try {
+    setLoadingMsg('Building road graph...');
+    await new Promise(r => setTimeout(r, 0)); // yield to browser
+    parseRoadData(data);
+    setLoadingMsg('Calculating enemy routes...');
+    await new Promise(r => setTimeout(r, 0)); // yield to browser
+    buildRoutes();
+  } catch(e) {
+    console.warn('Road processing failed, using fallback:', e.message);
+    try { parseRoadData(getFallbackData()); buildRoutes(); } catch(e2) { /* give up, play with empty graph */ }
+  }
+
+  finishLoading();
+}
+
+function parseRoadData(data) {
+  roadGraph.nodes.clear();
+  roadGraph.edges.clear();
+
+  const tempNodes = new Map();
+  for (const el of data.elements) {
+    if (el.type === 'node') tempNodes.set(el.id, { lat: el.lat, lng: el.lon });
+  }
+
+  // Use a Set per node to deduplicate edges in O(1) instead of Array.includes O(n)
+  const edgeSets = new Map();
+  for (const el of data.elements) {
+    if (el.type !== 'way') continue;
+    for (let i = 0; i < el.nodes.length - 1; i++) {
+      const a = el.nodes[i], b = el.nodes[i+1];
+      if (!tempNodes.has(a) || !tempNodes.has(b)) continue;
+      if (!edgeSets.has(a)) edgeSets.set(a, new Set());
+      if (!edgeSets.has(b)) edgeSets.set(b, new Set());
+      edgeSets.get(a).add(b);
+      edgeSets.get(b).add(a);
+      if (!roadGraph.nodes.has(a)) roadGraph.nodes.set(a, { ...tempNodes.get(a) });
+      if (!roadGraph.nodes.has(b)) roadGraph.nodes.set(b, { ...tempNodes.get(b) });
+    }
+  }
+  // Convert edge Sets to Arrays
+  for (const [id, nbSet] of edgeSets) roadGraph.edges.set(id, [...nbSet]);
+
+  // Compute pixel coords
+  for (const [, n] of roadGraph.nodes) { const p = ll2px(n.lat, n.lng); n.x = p.x; n.y = p.y; }
+  roadPixelSetDirty = true;
+}
+
+function rebuildRoadPixelSet() {
+  roadGraph.roadPixelSet.clear();
+  const drawn = new Set();
+  for (const [aid, neighbors] of roadGraph.edges) {
+    const nodeA = roadGraph.nodes.get(aid);
+    if (!nodeA) continue;
+    for (const bid of neighbors) {
+      const key = aid < bid ? `${aid}-${bid}` : `${bid}-${aid}`;
+      if (drawn.has(key)) continue;
+      drawn.add(key);
+      const nodeB = roadGraph.nodes.get(bid);
+      if (!nodeB) continue;
+      rasterizeSeg(nodeA.x, nodeA.y, nodeB.x, nodeB.y, 18);
+    }
+  }
+}
+
+function rasterizeSeg(x1, y1, x2, y2, w) {
+  const steps = Math.min(Math.ceil(Math.hypot(x2-x1, y2-y1)) + 1, 400);
+  const r = Math.ceil(w/2/GRID);
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const cx = x1 + (x2-x1)*t, cy = y1 + (y2-y1)*t;
+    for (let dx = -r; dx <= r; dx++) for (let dy = -r; dy <= r; dy++) {
+      roadGraph.roadPixelSet.add(`${Math.floor(cx/GRID)+dx},${Math.floor(cy/GRID)+dy}`);
+    }
+  }
+}
+
+// ─── 6. A* PATHFINDING ───────────────────────────────────────────────────────
+class MinHeap {
+  constructor() { this.h = []; }
+  push(item) { this.h.push(item); this._up(this.h.length-1); }
+  pop() {
+    const top = this.h[0]; const last = this.h.pop();
+    if (this.h.length) { this.h[0] = last; this._down(0); }
+    return top;
+  }
+  get size() { return this.h.length; }
+  _up(i) { while(i>0){ const p=(i-1)>>1; if(this.h[p].f<=this.h[i].f)break; [this.h[p],this.h[i]]=[this.h[i],this.h[p]]; i=p; } }
+  _down(i) { const n=this.h.length; while(true){ let s=i,l=2*i+1,r=2*i+2; if(l<n&&this.h[l].f<this.h[s].f)s=l; if(r<n&&this.h[r].f<this.h[s].f)s=r; if(s===i)break; [this.h[s],this.h[i]]=[this.h[i],this.h[s]]; i=s; } }
+}
+
+function astar(startId, goalId) {
+  const goal = roadGraph.nodes.get(goalId);
+  if (!goal) return null;
+  const h = id => { const n=roadGraph.nodes.get(id); return n ? Math.hypot(n.lat-goal.lat, n.lng-goal.lng) : Infinity; };
+  const open = new MinHeap();
+  const cameFrom = new Map();
+  const g = new Map([[startId, 0]]);
+  open.push({ id: startId, f: h(startId) });
+  const visited = new Set();
+  let iters = 0;
+  while (open.size && iters++ < 3000) {
+    const cur = open.pop();
+    if (cur.id === goalId) {
+      const path = [];
+      let c = goalId;
+      const seen = new Set();
+      while (c !== undefined && !seen.has(c)) { seen.add(c); path.unshift(c); c = cameFrom.get(c); }
+      return path;
+    }
+    if (visited.has(cur.id)) continue;
+    visited.add(cur.id);
+    for (const nb of (roadGraph.edges.get(cur.id) || [])) {
+      const na = roadGraph.nodes.get(cur.id), nb2 = roadGraph.nodes.get(nb);
+      if (!nb2) continue;
+      const ng = (g.get(cur.id) || 0) + Math.hypot(na.lat-nb2.lat, na.lng-nb2.lng);
+      if (ng < (g.get(nb) || Infinity)) {
+        g.set(nb, ng); cameFrom.set(nb, cur.id);
+        open.push({ id: nb, f: ng + h(nb) });
+      }
+    }
+  }
+  return null;
+}
+
+function buildRoutes() {
+  roadGraph.routes = [];
+  const bounds = leafMap.getBounds();
+  const allNodes = [...roadGraph.nodes.entries()];
+  if (allNodes.length < 10) return;
+
+  const sw = bounds.getSouthWest(), ne = bounds.getNorthEast();
+  const latSpan = ne.lat - sw.lat, lngSpan = ne.lng - sw.lng;
+  const margin = 0.15;
+
+  // Classify nodes as boundary candidates
+  const boundary = allNodes.filter(([, n]) => {
+    const relLat = (n.lat - sw.lat) / latSpan;
+    const relLng = (n.lng - sw.lng) / lngSpan;
+    const onEdge = relLat < margin || relLat > 1-margin || relLng < margin || relLng > 1-margin;
+    const deadEnd = (roadGraph.edges.get(n.id) || []).length <= 1;
+    return onEdge || deadEnd;
+  });
+
+  if (boundary.length < 2) {
+    // Fallback: use outermost nodes
+    boundary.push(...allNodes.filter(([, n]) => {
+      const relLat = (n.lat - sw.lat) / latSpan;
+      const relLng = (n.lng - sw.lng) / lngSpan;
+      return relLat < 0.25 || relLat > 0.75 || relLng < 0.25 || relLng > 0.75;
+    }));
+  }
+
+  // Shuffle for variety
+  for (let i = boundary.length-1; i>0; i--) {
+    const j = Math.floor(Math.random()*(i+1));
+    [boundary[i], boundary[j]] = [boundary[j], boundary[i]];
+  }
+
+  // Find diverse pairs
+  const W = canvas.width, H = canvas.height;
+  const minDist = Math.hypot(W, H) * 0.4;
+  const pairs = [];
+  const usedStarts = new Set();
+
+  for (let i = 0; i < boundary.length && pairs.length < 5; i++) {
+    const [aid, a] = boundary[i];
+    if (usedStarts.has(aid)) continue;
+    for (let j = i+1; j < boundary.length && pairs.length < 5; j++) {
+      const [bid, b] = boundary[j];
+      if (usedStarts.has(bid)) continue;
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (d >= minDist) {
+        pairs.push([aid, bid]);
+        usedStarts.add(aid); usedStarts.add(bid);
+        break;
+      }
+    }
+  }
+
+  // If no long pairs, just take any 3 pairs
+  if (pairs.length === 0 && boundary.length >= 2) {
+    for (let i = 0; i < Math.min(3, Math.floor(boundary.length/2)); i++) {
+      pairs.push([boundary[i*2][0], boundary[i*2+1][0]]);
+    }
+  }
+
+  for (const [startId, endId] of pairs) {
+    const path = astar(startId, endId);
+    if (path && path.length >= 3) roadGraph.routes.push(path);
+  }
+
+  // Fallback: at least one route
+  if (roadGraph.routes.length === 0 && allNodes.length >= 2) {
+    const s = allNodes[0][0], e = allNodes[allNodes.length-1][0];
+    const path = astar(s, e);
+    if (path) roadGraph.routes.push(path);
+  }
+}
+
+// ─── 7. GAME INIT ─────────────────────────────────────────────────────────────
+function finishLoading() {
+  mapReady = true;
+  gs.phase = 'prep';
+  document.getElementById('loading-overlay').style.display = 'none';
+  document.getElementById('start-wave-btn').disabled = false;
+  document.getElementById('save-game-btn').disabled = false;
+
+  if (window._pendingSave) {
+    restoreSave(window._pendingSave);
+    window._pendingSave = null;
+  } else {
+    updateHUD();
+    updateWavePreview();
+  }
+
+  if (!animFrameId) gameLoop(performance.now());
+}
+
+function setLoadingMsg(msg) {
+  document.getElementById('loading-msg').textContent = msg;
+}
+
+// ─── 8. ENEMIES ──────────────────────────────────────────────────────────────
+function spawnEnemy(type, routeIdx) {
+  if (roadGraph.routes.length === 0) return;
+  const ri = routeIdx !== undefined ? routeIdx % roadGraph.routes.length : Math.floor(Math.random()*roadGraph.routes.length);
+  const route = roadGraph.routes[ri];
+  const def = ENEMY_DEFS[type] || ENEMY_DEFS.basic;
+  const e = {
+    id: gs.nextEid++, type, routeIdx: ri,
+    hp: def.hp, maxHp: def.hp, spd: def.spd,
+    reward: def.reward, color: def.color, sz: def.sz,
+    armor: def.armor || 0, flying: def.flying || false,
+    pathIdx: 0, progress: 0, x: 0, y: 0,
+    slowUntil: 0, slowFactor: 1,
+    poisonTicks: 0, poisonDmg: 0, nextPoisonTick: 0,
+  };
+  if (e.flying) {
+    // Flying: straight line between first and last node
+    const startNode = roadGraph.nodes.get(route[0]);
+    const endNode   = roadGraph.nodes.get(route[route.length-1]);
+    e.flyFrom = { lat: startNode.lat, lng: startNode.lng };
+    e.flyTo   = { lat: endNode.lat,   lng: endNode.lng   };
+    e.flyProgress = 0;
+    const ps = ll2px(e.flyFrom.lat, e.flyFrom.lng);
+    e.x = ps.x; e.y = ps.y;
+  } else {
+    updateEnemyPx(e);
+  }
+  gs.enemies.set(e.id, e);
+}
+
+function updateEnemyPx(e) {
+  if (e.flying) {
+    const a = ll2px(e.flyFrom.lat, e.flyFrom.lng);
+    const b = ll2px(e.flyTo.lat,   e.flyTo.lng);
+    e.x = a.x + (b.x-a.x)*e.flyProgress;
+    e.y = a.y + (b.y-a.y)*e.flyProgress;
+    return;
+  }
+  const route = roadGraph.routes[e.routeIdx];
+  if (!route || e.pathIdx >= route.length-1) return;
+  const na = roadGraph.nodes.get(route[e.pathIdx]);
+  const nb = roadGraph.nodes.get(route[e.pathIdx+1]);
+  if (!na || !nb) return;
+  e.x = na.x + (nb.x-na.x)*e.progress;
+  e.y = na.y + (nb.y-na.y)*e.progress;
+}
+
+function updateEnemy(e, dt) {
+  // Poison tick
+  if (e.poisonTicks > 0 && Date.now() >= e.nextPoisonTick) {
+    e.hp -= e.poisonDmg;
+    e.poisonTicks--;
+    e.nextPoisonTick = Date.now() + 500;
+    if (e.hp <= 0) { killEnemy(e); return; }
+  }
+
+  const now = Date.now();
+  const slow = (now < e.slowUntil) ? e.slowFactor : 1;
+  const pixPerMs = e.spd * slow / 1000;
+
+  if (e.flying) {
+    const a = ll2px(e.flyFrom.lat, e.flyFrom.lng);
+    const b = ll2px(e.flyTo.lat,   e.flyTo.lng);
+    const totalPx = Math.hypot(b.x-a.x, b.y-a.y);
+    if (totalPx < 1) { enemyReachedEnd(e); return; }
+    e.flyProgress += (pixPerMs * dt) / totalPx;
+    if (e.flyProgress >= 1) { enemyReachedEnd(e); return; }
+    updateEnemyPx(e);
+    return;
+  }
+
+  const route = roadGraph.routes[e.routeIdx];
+  if (!route) { enemyReachedEnd(e); return; }
+  let rem = pixPerMs * dt;
+  while (rem > 0 && e.pathIdx < route.length-1) {
+    const na = roadGraph.nodes.get(route[e.pathIdx]);
+    const nb = roadGraph.nodes.get(route[e.pathIdx+1]);
+    if (!na || !nb) { e.pathIdx++; continue; }
+    const segLen = Math.hypot(nb.x-na.x, nb.y-na.y);
+    if (segLen < 0.5) { e.pathIdx++; continue; }
+    const distLeft = (1-e.progress)*segLen;
+    if (rem >= distLeft) { rem -= distLeft; e.pathIdx++; e.progress = 0; }
+    else { e.progress += rem/segLen; rem = 0; }
+  }
+  updateEnemyPx(e);
+  if (e.pathIdx >= route.length-1) enemyReachedEnd(e);
+}
+
+function killEnemy(e) {
+  gs.gold += e.reward;
+  gs.score += e.reward * 10;
+  gs.enemies.delete(e.id);
+  updateHUD();
+}
+
+function enemyReachedEnd(e) {
+  gs.lives = Math.max(0, gs.lives - 1);
+  gs.enemies.delete(e.id);
+  updateHUD();
+  if (gs.lives <= 0) gameOver();
+}
+
+// ─── 9. TOWERS ───────────────────────────────────────────────────────────────
+function selectTowerType(type) {
+  if (gs.phase === 'gameover' || gs.phase === 'victory') return;
+  const def = TOWER_DEFS[type];
+  if (gs.gold < def.cost) return;
+  if (roadPixelSetDirty) { rebuildRoadPixelSet(); roadPixelSetDirty = false; }
+  gs.selectedTowerType = type;
+  gs.selectedTowerId = null;
+  mouseX = canvas.width / 2;
+  mouseY = canvas.height / 2;
+  hideSelectedTowerPanel();
+  document.querySelectorAll('.tower-btn').forEach(b => b.classList.toggle('selected', b.dataset.type === type));
+  placementOverlay.style.display = 'block';
+  document.getElementById('cancel-btn').style.display = 'block';
+}
+
+function cancelPlacement() {
+  gs.selectedTowerType = null;
+  gs.movingTowerId = null;
+  document.querySelectorAll('.tower-btn').forEach(b => b.classList.remove('selected'));
+  placementOverlay.style.display = 'none';
+  document.getElementById('cancel-btn').style.display = 'none';
+}
+
+function startMovingTower() {
+  if (!gs.selectedTowerId || gs.phase === 'wave') return;
+  if (roadPixelSetDirty) { rebuildRoadPixelSet(); roadPixelSetDirty = false; }
+  gs.movingTowerId = gs.selectedTowerId;
+  gs.selectedTowerId = null;
+  hideSelectedTowerPanel();
+  placementOverlay.style.display = 'block';
+  document.getElementById('cancel-btn').style.display = 'block';
+}
+
+function isValidPlacement(x, y) {
+  const gx = Math.floor(x/GRID), gy = Math.floor(y/GRID);
+  if (roadGraph.roadPixelSet.has(`${gx},${gy}`)) return false;
+  for (const [, t] of gs.towers) {
+    if (t.id === gs.movingTowerId) continue; // exclude the tower being moved
+    if (Math.hypot(t.x-x, t.y-y) < 32) return false;
+  }
+  return true;
+}
+
+function onPlacementClick(e) {
+  const r = canvas.getBoundingClientRect();
+  const x = e.clientX - r.left, y = e.clientY - r.top;
+  if (!isValidPlacement(x, y)) return;
+
+  if (gs.movingTowerId) {
+    // Reposition existing tower
+    const t = gs.towers.get(gs.movingTowerId);
+    if (t) {
+      const ll = px2ll(x, y);
+      t.lat = ll.lat; t.lng = ll.lng; t.x = x; t.y = y;
+    }
+    cancelPlacement();
+    return;
+  }
+
+  if (!gs.selectedTowerType) return;
+  const def = TOWER_DEFS[gs.selectedTowerType];
+  if (gs.gold < def.cost) { cancelPlacement(); return; }
+  gs.gold -= def.cost;
+  const ll = px2ll(x, y);
+  const tower = {
+    id: gs.nextTid++, type: gs.selectedTowerType,
+    lat: ll.lat, lng: ll.lng, x, y,
+    lvl: 0, kills: 0,
+    dmg: def.dmg, range: def.range, spd: def.spd, projSpd: def.projSpd,
+    slow: def.slow, slowDur: def.slowDur,
+    splashR: def.splashR,
+    poisonTicks: def.poisonTicks, tickMs: def.tickMs,
+    lastAttack: 0,
+  };
+  gs.towers.set(tower.id, tower);
+  updateHUD();
+  updateTowerButtons();
+  cancelPlacement();
+}
+
+function onMapClick(e) {
+  if (gs.selectedTowerType) return; // handled by placement overlay
+  // Deselect tower if clicking map
+  if (gs.selectedTowerId) {
+    const t = gs.towers.get(gs.selectedTowerId);
+    if (t) {
+      const p = leafMap.latLngToContainerPoint(e.latlng);
+      if (Math.hypot(p.x-t.x, p.y-t.y) > 24) {
+        gs.selectedTowerId = null;
+        hideSelectedTowerPanel();
+      }
+    }
+  }
+}
+
+function selectTower(id) {
+  gs.selectedTowerId = id;
+  cancelPlacement();
+  updateSelectedTowerPanel();
+}
+
+function upgradeSelectedTower() {
+  if (!gs.selectedTowerId) return;
+  const t = gs.towers.get(gs.selectedTowerId);
+  if (!t) return;
+  const def = TOWER_DEFS[t.type];
+  if (t.lvl >= def.upgrades.length) return;
+  const upg = def.upgrades[t.lvl];
+  if (gs.gold < upg.cost) return;
+  gs.gold -= upg.cost;
+  t.lvl++;
+  if (upg.dmg)       t.dmg = upg.dmg;
+  if (upg.range)     t.range = upg.range;
+  if (upg.slow)      t.slow = upg.slow;
+  if (upg.splashR)   t.splashR = upg.splashR;
+  if (upg.poisonTicks) t.poisonTicks = upg.poisonTicks;
+  updateHUD();
+  updateSelectedTowerPanel();
+}
+
+function sellSelectedTower() {
+  if (!gs.selectedTowerId) return;
+  const t = gs.towers.get(gs.selectedTowerId);
+  if (!t) return;
+  const def = TOWER_DEFS[t.type];
+  let totalCost = def.cost;
+  for (let i = 0; i < t.lvl; i++) totalCost += def.upgrades[i].cost;
+  gs.gold += Math.floor(totalCost * 0.5);
+  gs.towers.delete(gs.selectedTowerId);
+  gs.selectedTowerId = null;
+  hideSelectedTowerPanel();
+  updateHUD();
+  updateTowerButtons();
+}
+
+function updateTower(t, dt) {
+  const now = performance.now();
+  if (now - t.lastAttack < 1000/t.spd) return;
+  // Find target: furthest along path
+  let best = null, bestProg = -1;
+  for (const [, e] of gs.enemies) {
+    const d = Math.hypot(e.x-t.x, e.y-t.y);
+    if (d > t.range) continue;
+    const prog = e.flying ? e.flyProgress*1000 : e.pathIdx + e.progress;
+    if (prog > bestProg) { bestProg = prog; best = e; }
+  }
+  if (!best) return;
+  t.lastAttack = now;
+  // Spawn projectile
+  gs.projectiles.set(gs.nextPid, {
+    id: gs.nextPid++, towerId: t.id, targetId: best.id,
+    x: t.x, y: t.y, spd: t.projSpd, towerType: t.type,
+    dmg: t.dmg, armor: 0, slow: t.slow, slowDur: t.slowDur,
+    splashR: t.splashR, poisonTicks: t.poisonTicks, tickMs: t.tickMs,
+    color: TOWER_DEFS[t.type].color,
+  });
+}
+
+function updateProjectile(p, dt) {
+  const target = gs.enemies.get(p.targetId);
+  if (!target) { gs.projectiles.delete(p.id); return; }
+  const dx = target.x - p.x, dy = target.y - p.y;
+  const dist = Math.hypot(dx, dy);
+  const move = p.spd * dt / 1000;
+  if (dist <= move + 2) {
+    // Hit
+    applyDamage(p, target);
+    gs.projectiles.delete(p.id);
+  } else {
+    p.x += (dx/dist)*move;
+    p.y += (dy/dist)*move;
+  }
+}
+
+function applyDamage(p, target) {
+  if (p.splashR) {
+    for (const [, e] of gs.enemies) {
+      if (Math.hypot(e.x-target.x, e.y-target.y) <= p.splashR) {
+        e.hp -= Math.max(1, p.dmg - e.armor);
+        if (e.hp <= 0) killEnemy(e);
+      }
+    }
+  } else {
+    target.hp -= Math.max(1, p.dmg - target.armor);
+    if (p.slow) { target.slowFactor = p.slow; target.slowUntil = Date.now() + (p.slowDur||2000); }
+    if (p.poisonTicks && target.hp > 0) { target.poisonTicks = p.poisonTicks; target.poisonDmg = p.dmg; target.nextPoisonTick = Date.now() + 500; }
+    if (target.hp <= 0) killEnemy(target);
+  }
+  // Count kill for tower
+  const t = gs.towers.get(p.towerId);
+  if (t) t.kills++;
+}
+
+// ─── 10. WAVE SYSTEM ─────────────────────────────────────────────────────────
+function startNextWave() {
+  if (gs.phase !== 'prep') return;
+  if (gs.wave >= WAVES.length) { victory(); return; }
+  gs.phase = 'wave';
+  gs.wave++;
+  document.getElementById('start-wave-btn').disabled = true;
+  document.getElementById('wave-status').textContent = `Wave ${gs.wave} in progress...`;
+  updateHUD();
+  updateWavePreview();
+
+  const waveDef = WAVES[gs.wave-1];
+  const spawnQueue = [];
+  for (let gi = 0; gi < waveDef.length; gi++) {
+    const g = waveDef[gi];
+    for (let n = 0; n < g.n; n++) {
+      spawnQueue.push({ type: g.t, delay: gi * 5000 + n * g.i });
+    }
+  }
+  spawnQueue.sort((a,b) => a.delay - b.delay);
+
+  let remaining = spawnQueue.length;
+  const waveStart = performance.now();
+
+  waveSpawner = { remaining, done: false };
+  for (const sq of spawnQueue) {
+    setTimeout(() => {
+      if (gs.phase !== 'wave') return;
+      spawnEnemy(sq.type);
+      waveSpawner.remaining--;
+      if (waveSpawner.remaining <= 0) waveSpawner.done = true;
+    }, sq.delay);
+  }
+}
+
+function checkWaveComplete() {
+  if (gs.phase !== 'wave') return;
+  if (!waveSpawner || !waveSpawner.done) return;
+  if (gs.enemies.size > 0) return;
+  // Wave cleared
+  gs.phase = 'prep';
+  const bonus = 20 + gs.wave * 5;
+  gs.gold += bonus;
+  gs.score += bonus * 20;
+  updateHUD();
+  updateWavePreview();
+  if (gs.wave >= WAVES.length) { victory(); return; }
+  document.getElementById('wave-status').textContent = `Wave ${gs.wave} cleared! +${bonus} gold`;
+  document.getElementById('start-wave-btn').disabled = false;
+  document.getElementById('start-wave-btn').textContent = `Start Wave ${gs.wave+1}`;
+  updateTowerButtons();
+}
+
+// ─── 11. GAME STATE ───────────────────────────────────────────────────────────
+function gameOver() {
+  gs.phase = 'gameover';
+  waveSpawner = null;
+  const el = document.getElementById('overlay-screen');
+  document.getElementById('overlay-title').textContent = 'GAME OVER';
+  document.getElementById('overlay-title').style.color = '#e94560';
+  document.getElementById('overlay-msg').textContent = `You survived ${gs.wave} waves with a score of ${gs.score}.`;
+  el.style.display = 'flex';
+}
+
+function victory() {
+  gs.phase = 'victory';
+  const el = document.getElementById('overlay-screen');
+  document.getElementById('overlay-title').textContent = 'VICTORY!';
+  document.getElementById('overlay-title').style.color = '#ffd700';
+  document.getElementById('overlay-msg').textContent = `All 20 waves cleared! Score: ${gs.score}`;
+  el.style.display = 'flex';
+  const best = parseInt(localStorage.getItem('mtd_hiscore') || '0');
+  if (gs.score > best) localStorage.setItem('mtd_hiscore', gs.score);
+}
+
+function restartGame() {
+  gs.phase = 'loading';
+  gs.gold = 150; gs.lives = 20; gs.wave = 0; gs.score = 0;
+  gs.enemies.clear(); gs.towers.clear(); gs.projectiles.clear();
+  gs.selectedTowerType = null; gs.selectedTowerId = null; gs.movingTowerId = null;
+  gs.nextEid = 1; gs.nextTid = 1; gs.nextPid = 1;
+  waveSpawner = null; mapReady = false;
+  document.getElementById('overlay-screen').style.display = 'none';
+  document.getElementById('loading-overlay').style.display = 'none';
+  document.getElementById('start-wave-btn').disabled = true;
+  document.getElementById('start-wave-btn').textContent = 'Start Wave';
+  cancelPlacement(); hideSelectedTowerPanel();
+  // Reset search UI
+  document.getElementById('loc-input').value = '';
+  document.getElementById('loc-results').innerHTML = '';
+  document.getElementById('loc-error').style.display = 'none';
+  document.getElementById('loc-gps-btn').textContent = '📍 Use my current location';
+  document.getElementById('loc-gps-btn').disabled = false;
+  document.getElementById('save-game-btn').disabled = true;
+  document.getElementById('save-game-btn').textContent = '💾 Save Game';
+  document.getElementById('location-picker').style.display = 'flex';
+  showSavedGameCard();
+}
+
+// ─── 12. UI ───────────────────────────────────────────────────────────────────
+function updateHUD() {
+  document.getElementById('hud-wave').textContent  = `${gs.wave} / ${WAVES.length}`;
+  document.getElementById('hud-lives').textContent = gs.lives;
+  document.getElementById('hud-gold').textContent  = gs.gold;
+  document.getElementById('hud-score').textContent = gs.score;
+  updateTowerButtons();
+  if (gs.selectedTowerId) updateSelectedTowerPanel();
+}
+
+function updateTowerButtons() {
+  document.querySelectorAll('.tower-btn').forEach(b => {
+    const def = TOWER_DEFS[b.dataset.type];
+    b.disabled = (gs.gold < def.cost || gs.phase === 'gameover' || gs.phase === 'victory');
+  });
+}
+
+function updateWavePreview() {
+  const next = gs.wave < WAVES.length ? WAVES[gs.wave] : null;
+  const container = document.getElementById('wave-preview-enemies');
+  container.innerHTML = '';
+  if (!next) { container.textContent = 'Last wave!'; return; }
+  const counts = {};
+  for (const g of next) counts[g.t] = (counts[g.t]||0) + g.n;
+  for (const [type, count] of Object.entries(counts)) {
+    const def = ENEMY_DEFS[type];
+    const span = document.createElement('span');
+    span.className = 'enemy-badge';
+    span.style.background = def.color + 'cc';
+    span.textContent = `${def.label} ×${count}`;
+    container.appendChild(span);
+  }
+}
+
+function updateSelectedTowerPanel() {
+  const panel = document.getElementById('selected-tower-panel');
+  const t = gs.towers.get(gs.selectedTowerId);
+  if (!t) { hideSelectedTowerPanel(); return; }
+  panel.style.display = 'block';
+  const def = TOWER_DEFS[t.type];
+  document.getElementById('sel-tower-name').textContent = def.label;
+  document.getElementById('sel-tower-lvl').textContent  = `Level: ${t.lvl+1}`;
+  document.getElementById('sel-tower-dmg').textContent  = `Damage: ${t.dmg}`;
+  document.getElementById('sel-tower-range').textContent= `Range: ${t.range}px`;
+  document.getElementById('sel-tower-kills').textContent= `Kills: ${t.kills}`;
+  const upgBtn = document.getElementById('upgrade-btn');
+  if (t.lvl < def.upgrades.length) {
+    const u = def.upgrades[t.lvl];
+    upgBtn.textContent = `Upgrade (${u.cost}g)`;
+    upgBtn.disabled = gs.gold < u.cost;
+  } else {
+    upgBtn.textContent = 'Max level'; upgBtn.disabled = true;
+  }
+  const moveBtn = document.getElementById('move-tower-btn');
+  moveBtn.style.display = gs.phase === 'prep' ? 'block' : 'none';
+}
+
+function hideSelectedTowerPanel() {
+  document.getElementById('selected-tower-panel').style.display = 'none';
+  gs.selectedTowerId = null;
+}
+
+// ─── 13. RENDERING ───────────────────────────────────────────────────────────
+const ROUTE_COLORS = ['#ff6644','#44ccff','#ffcc44','#cc44ff','#44ffaa'];
+
+function render() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  drawRoads();
+  drawRoutes();
+  drawTowers();
+  drawEnemies();
+  drawProjectiles();
+  if (gs.selectedTowerId) drawTowerRange(gs.towers.get(gs.selectedTowerId));
+  if (gs.selectedTowerType || gs.movingTowerId) drawPlacementPreview();
+}
+
+function drawRoads() {
+  if (roadGraph.edges.size === 0) return;
+  ctx.save();
+  const drawn = new Set();
+  ctx.lineWidth = 5; ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(255,80,80,0.28)';
+  ctx.beginPath();
+  for (const [aid, neighbors] of roadGraph.edges) {
+    const na = roadGraph.nodes.get(aid); if (!na) continue;
+    for (const bid of neighbors) {
+      const key = aid < bid ? `${aid}-${bid}` : `${bid}-${aid}`;
+      if (drawn.has(key)) continue; drawn.add(key);
+      const nb = roadGraph.nodes.get(bid); if (!nb) continue;
+      ctx.moveTo(na.x, na.y); ctx.lineTo(nb.x, nb.y);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawRoutes() {
+  ctx.save(); ctx.lineWidth = 3; ctx.setLineDash([8, 6]);
+  for (let ri = 0; ri < roadGraph.routes.length; ri++) {
+    const route = roadGraph.routes[ri];
+    ctx.strokeStyle = ROUTE_COLORS[ri % ROUTE_COLORS.length] + '88';
+    ctx.beginPath();
+    for (let i = 0; i < route.length; i++) {
+      const n = roadGraph.nodes.get(route[i]); if (!n) continue;
+      i === 0 ? ctx.moveTo(n.x, n.y) : ctx.lineTo(n.x, n.y);
+    }
+    ctx.stroke();
+    // Entry/exit markers
+    const first = roadGraph.nodes.get(route[0]);
+    const last  = roadGraph.nodes.get(route[route.length-1]);
+    if (first && last) {
+      drawMarker(first.x, first.y, '▶', ROUTE_COLORS[ri % ROUTE_COLORS.length]);
+      drawMarker(last.x,  last.y,  '★', ROUTE_COLORS[ri % ROUTE_COLORS.length]);
+    }
+  }
+  ctx.setLineDash([]); ctx.restore();
+}
+
+function drawMarker(x, y, sym, color) {
+  ctx.save();
+  ctx.font = '16px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = color; ctx.fillText(sym, x, y);
+  ctx.restore();
+}
+
+const TOWER_SYMBOLS = { basic:'⚔', sniper:'◎', slow:'❄', splash:'💥', poison:'☠' };
+
+function drawTower(t, alpha) {
+  const def = TOWER_DEFS[t.type];
+  const sel = t.id === gs.selectedTowerId;
+  const moving = t.id === gs.movingTowerId;
+  ctx.save();
+  ctx.globalAlpha = (moving ? 0.35 : 1) * (alpha ?? 1);
+
+  // Outer glow for selected
+  if (sel) { ctx.shadowBlur = 18; ctx.shadowColor = def.color; }
+
+  // Hexagonal base
+  const R = 13;
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI / 3) - Math.PI/6;
+    i === 0 ? ctx.moveTo(t.x + R*Math.cos(a), t.y + R*Math.sin(a))
+             : ctx.lineTo(t.x + R*Math.cos(a), t.y + R*Math.sin(a));
+  }
+  ctx.closePath();
+  // Gradient fill
+  const grad = ctx.createRadialGradient(t.x, t.y-3, 1, t.x, t.y, R);
+  grad.addColorStop(0, '#fff');
+  grad.addColorStop(0.3, def.color);
+  grad.addColorStop(1, shadeColor(def.color, -50));
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = sel ? '#fff' : 'rgba(255,255,255,0.6)';
+  ctx.lineWidth = sel ? 2.5 : 1.5;
+  ctx.stroke();
+
+  // Barrel (pointing up)
+  ctx.shadowBlur = 0;
+  const bw = t.type === 'splash' ? 4 : 3;
+  const bh = t.type === 'sniper' ? 10 : 7;
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(t.x - bw/2, t.y - R - bh + 2, bw, bh);
+
+  // Type symbol
+  ctx.shadowBlur = 0;
+  ctx.font = `bold ${t.type === 'splash' ? 9 : 10}px sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(TOWER_SYMBOLS[t.type] || '?', t.x, t.y + 1);
+
+  // Level stars below
+  if (t.lvl > 0) {
+    ctx.font = '7px sans-serif';
+    ctx.fillStyle = '#ffd700';
+    const stars = '★'.repeat(t.lvl);
+    ctx.fillText(stars, t.x, t.y + R + 5);
+  }
+
+  ctx.restore();
+}
+
+function shadeColor(hex, pct) {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.max(0, Math.min(255, (n>>16) + pct));
+  const g = Math.max(0, Math.min(255, ((n>>8)&0xff) + pct));
+  const b = Math.max(0, Math.min(255, (n&0xff) + pct));
+  return `rgb(${r},${g},${b})`;
+}
+
+function drawTowers() {
+  for (const [, t] of gs.towers) drawTower(t);
+}
+
+function drawTowerRange(t) {
+  if (!t) return;
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,0.3)';
+  ctx.fillStyle   = 'rgba(255,255,255,0.05)';
+  ctx.lineWidth = 1; ctx.setLineDash([4,4]);
+  ctx.beginPath(); ctx.arc(t.x, t.y, t.range, 0, Math.PI*2);
+  ctx.fill(); ctx.stroke();
+  ctx.setLineDash([]); ctx.restore();
+}
+
+function drawEnemies() {
+  for (const [, e] of gs.enemies) {
+    ctx.save();
+    // Slow effect
+    if (Date.now() < e.slowUntil) { ctx.shadowBlur = 8; ctx.shadowColor = '#44aaff'; }
+    // Body
+    ctx.fillStyle = e.color;
+    ctx.beginPath(); ctx.arc(e.x, e.y, e.sz, 0, Math.PI*2); ctx.fill();
+    // Poison
+    if (e.poisonTicks > 0) { ctx.strokeStyle = '#77aa44'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(e.x, e.y, e.sz+2, 0, Math.PI*2); ctx.stroke(); }
+    // HP bar
+    const bw = e.sz*2.5, bh = 3;
+    const bx = e.x - bw/2, by = e.y - e.sz - 6;
+    ctx.fillStyle = '#333';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = e.hp/e.maxHp > 0.5 ? '#4c4' : e.hp/e.maxHp > 0.25 ? '#cc4' : '#c44';
+    ctx.fillRect(bx, by, bw*(e.hp/e.maxHp), bh);
+    ctx.restore();
+  }
+}
+
+function drawProjectiles() {
+  for (const [, p] of gs.projectiles) {
+    ctx.save();
+    ctx.fillStyle = p.color;
+    ctx.shadowBlur = 6; ctx.shadowColor = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawPlacementPreview() {
+  const valid = isValidPlacement(mouseX, mouseY);
+  // Determine tower type for preview
+  let previewType = gs.selectedTowerType;
+  if (!previewType && gs.movingTowerId) {
+    const mt = gs.towers.get(gs.movingTowerId);
+    previewType = mt ? mt.type : null;
+  }
+  if (!previewType) return;
+  const def = TOWER_DEFS[previewType];
+  ctx.save();
+  // Range preview
+  ctx.strokeStyle = valid ? 'rgba(100,255,100,0.35)' : 'rgba(255,100,100,0.35)';
+  ctx.fillStyle   = valid ? 'rgba(100,255,100,0.06)' : 'rgba(255,100,100,0.06)';
+  ctx.lineWidth = 1; ctx.setLineDash([5,5]);
+  ctx.beginPath(); ctx.arc(mouseX, mouseY, def.range, 0, Math.PI*2);
+  ctx.fill(); ctx.stroke();
+  ctx.setLineDash([]);
+  // Tower preview using the nice tower drawing
+  const fakeTower = { x: mouseX, y: mouseY, type: previewType, lvl: 0, id: -1 };
+  ctx.globalAlpha = valid ? 0.82 : 0.45;
+  drawTower(fakeTower);
+  // Valid/invalid overlay ring
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = valid ? '#7fff7f' : '#ff7f7f';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(mouseX, mouseY, 14, 0, Math.PI*2); ctx.stroke();
+  ctx.restore();
+}
+
+// ─── 14. GAME LOOP ────────────────────────────────────────────────────────────
+function gameLoop(ts) {
+  animFrameId = requestAnimationFrame(gameLoop);
+  const dt = Math.min(ts - gs.lastTs, 100);
+  gs.lastTs = ts;
+
+  if (!mapReady) { render(); return; }
+
+  if (gs.phase === 'wave') {
+    for (const [, e] of [...gs.enemies]) updateEnemy(e, dt);
+    for (const [, t] of gs.towers) updateTower(t, dt);
+    for (const [, p] of [...gs.projectiles]) updateProjectile(p, dt);
+    checkWaveComplete();
+  }
+
+  // Tower click detection (canvas has pointer-events:none; detect via leaflet click)
+  render();
+}
+
+// Tower selection via canvas click — intercept before map
+document.getElementById('game-container').addEventListener('click', e => {
+  if (gs.selectedTowerType || gs.movingTowerId) return;
+  const r = canvas.getBoundingClientRect();
+  const cx = e.clientX - r.left, cy = e.clientY - r.top;
+  let clicked = null, minD = 18;
+  for (const [, t] of gs.towers) {
+    const d = Math.hypot(t.x-cx, t.y-cy);
+    if (d < minD) { minD = d; clicked = t; }
+  }
+  if (clicked) { e.stopPropagation(); selectTower(clicked.id); }
+  else if (gs.selectedTowerId) { gs.selectedTowerId = null; hideSelectedTowerPanel(); }
+}, true);
+
+// ─── 15. FALLBACK ROAD DATA ───────────────────────────────────────────────────
+function getFallbackData() {
+  // Simplified Gamla Stan road skeleton
+  const nodes = [
+    {type:'node',id:1,lat:59.3265,lon:18.0680},{type:'node',id:2,lat:59.3260,lon:18.0700},
+    {type:'node',id:3,lat:59.3255,lon:18.0720},{type:'node',id:4,lat:59.3248,lon:18.0730},
+    {type:'node',id:5,lat:59.3240,lon:18.0720},{type:'node',id:6,lat:59.3242,lon:18.0700},
+    {type:'node',id:7,lat:59.3250,lon:18.0690},{type:'node',id:8,lat:59.3258,lon:18.0710},
+    {type:'node',id:9,lat:59.3270,lon:18.0710},{type:'node',id:10,lat:59.3235,lon:18.0695},
+    {type:'node',id:11,lat:59.3262,lon:18.0745},{type:'node',id:12,lat:59.3238,lon:18.0745},
+  ];
+  const ways = [
+    {type:'way',id:101,nodes:[1,2,3,4,5]},{type:'way',id:102,nodes:[1,9,11,3]},
+    {type:'way',id:103,nodes:[5,10,6,7,8,2]},{type:'way',id:104,nodes:[10,12,4]},
+    {type:'way',id:105,nodes:[6,7,8,3]},
+  ];
+  return { elements: [...nodes, ...ways] };
+}
+
+// ─── 16. SAVE / LOAD ─────────────────────────────────────────────────────────
+const SAVE_KEY = 'mtd_save';
+let currentLocationLabel = 'Unknown location';
+let currentLocationLatLng = null;
+
+function saveGame() {
+  if (!mapReady || gs.phase === 'gameover' || gs.phase === 'victory') return;
+  const center = leafMap.getCenter();
+  const save = {
+    version: 1,
+    savedAt: Date.now(),
+    location: { lat: center.lat, lng: center.lng, zoom: leafMap.getZoom(), label: currentLocationLabel },
+    gold: gs.gold, lives: gs.lives, wave: gs.wave, score: gs.score, phase: gs.phase,
+    towers: [...gs.towers.values()].map(t => ({
+      type: t.type, lat: t.lat, lng: t.lng, lvl: t.lvl, kills: t.kills,
+      dmg: t.dmg, range: t.range, spd: t.spd, projSpd: t.projSpd,
+      slow: t.slow, slowDur: t.slowDur, splashR: t.splashR,
+      poisonTicks: t.poisonTicks, tickMs: t.tickMs,
+    })),
+  };
+  localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+
+  const btn = document.getElementById('save-game-btn');
+  btn.textContent = '✓ Saved!';
+  btn.classList.add('save-flash');
+  setTimeout(() => { btn.textContent = '💾 Save Game'; btn.classList.remove('save-flash'); }, 1500);
+}
+
+function getSave() {
+  try { return JSON.parse(localStorage.getItem(SAVE_KEY)); } catch { return null; }
+}
+
+function deleteSave() {
+  localStorage.removeItem(SAVE_KEY);
+  document.getElementById('saved-game-card').style.display = 'none';
+}
+
+function showSavedGameCard() {
+  const save = getSave();
+  if (!save) return;
+  const card = document.getElementById('saved-game-card');
+  document.getElementById('save-location-label').textContent = save.location.label;
+  const d = new Date(save.savedAt);
+  const dateStr = d.toLocaleDateString('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  document.getElementById('save-meta').textContent =
+    `Wave ${save.wave} / 20  •  ${save.lives} lives  •  ${save.score} pts  •  ${dateStr}`;
+  card.style.display = 'block';
+}
+
+function loadSavedGame() {
+  const save = getSave();
+  if (!save) return;
+  currentLocationLabel = save.location.label;
+  currentLocationLatLng = { lat: save.location.lat, lng: save.location.lng };
+  window._pendingSave = save;
+  document.getElementById('location-picker').style.display = 'none';
+  document.getElementById('loading-overlay').style.display = 'flex';
+  setLoadingMsg(`Loading ${save.location.label}...`);
+  leafMap.setView([save.location.lat, save.location.lng], save.location.zoom || MAP_ZOOM);
+  fetchRoadData();
+}
+
+function restoreSave(save) {
+  gs.gold = save.gold;
+  gs.lives = save.lives;
+  gs.wave = save.wave;
+  gs.score = save.score;
+  gs.phase = 'prep';
+
+  gs.towers.clear();
+  for (const td of save.towers) {
+    const t = { ...td, id: gs.nextTid++, x: 0, y: 0, lastAttack: 0 };
+    const p = ll2px(t.lat, t.lng); t.x = p.x; t.y = p.y;
+    gs.towers.set(t.id, t);
+  }
+
+  const btn = document.getElementById('start-wave-btn');
+  btn.disabled = false;
+  btn.textContent = save.wave > 0 ? `Start Wave ${save.wave + 1}` : 'Start Wave';
+  document.getElementById('wave-status').textContent =
+    save.wave > 0 ? `Wave ${save.wave} cleared — ready for next wave` : 'Place towers to defend';
+
+  updateHUD();
+  updateWavePreview();
+  document.getElementById('save-game-btn').disabled = false;
+}
+
+// ─── 17. BOOT ────────────────────────────────────────────────────────────────
+window.addEventListener('load', () => {
+  initMap();
+  document.getElementById('loading-overlay').style.display = 'none';
+  document.getElementById('location-picker').style.display = 'flex';
+  showSavedGameCard();
+});
+</script>
+</body>
+</html>
