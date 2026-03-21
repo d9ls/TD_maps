@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__Claude_Preview__preview_start",
+      "Bash(where python:*)",
+      "Bash(where python3:*)",
+      "Bash(where node:*)",
+      "Bash(gh auth:*)",
+      "Bash(git --version)",
+      "Bash(where gh:*)",
+      "Read(//c/Users/Administratör.3YDY4H2/AppData/Local/GitHubDesktop/bin//**)",
+      "Bash(/c/Users/Administratör.3YDY4H2/AppData/Local/GitHubDesktop/bin/github --help)",
+      "Bash(ssh -T git@github.com)",
+      "Bash(\"/c/Users/Administratör.3YDY4H2/AppData/Local/GitHubDesktop/bin/github\" open:*)"
+    ]
+  }
+}
