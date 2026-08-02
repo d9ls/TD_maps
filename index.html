@@ -2,8 +2,12 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Map Tower Defense — Gamla Stan</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#0f3460">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.json">
+<title>Map Tower Defense</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <style>
 * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -203,6 +207,76 @@ body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; he
 #save-game-btn:hover:not(:disabled) { background: #1a4a7a; color: #fff; }
 #save-game-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 .save-flash { color: #4aaa66 !important; }
+
+/* ── MOBILE HUD (fixed top bar, mobile only) ───────────────────────────── */
+#mobile-hud {
+  display: none;
+  position: absolute; top: 0; left: 0; right: 0; z-index: 601;
+  background: rgba(10,22,48,0.93);
+  border-bottom: 2px solid #e94560;
+  padding: 7px 14px;
+  align-items: center; gap: 14px;
+  backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+.m-stat { font-size: 12px; color: #ddd; white-space: nowrap; }
+.m-val  { font-weight: bold; color: #ffd700; }
+#m-wave-status {
+  flex: 1; text-align: right; font-size: 11px; color: #aaa;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* ── MOBILE PANEL TOGGLE FAB ───────────────────────────────────────────── */
+#mobile-panel-toggle {
+  display: none;
+  position: fixed; bottom: 18px; right: 18px; z-index: 1010;
+  width: 54px; height: 54px; border-radius: 50%;
+  background: #e94560; border: none; color: white;
+  font-size: 24px; cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0,0,0,0.55);
+  align-items: center; justify-content: center;
+  touch-action: manipulation;
+}
+
+/* ── RESPONSIVE: MOBILE (≤768px) ───────────────────────────────────────── */
+@media (max-width: 768px) {
+  body { flex-direction: column; }
+
+  #game-container { height: 100dvh; height: 100vh; }
+  #map { height: 100dvh; height: 100vh; }
+
+  /* Sidebar becomes slide-up bottom sheet */
+  #sidebar {
+    position: fixed; bottom: 0; left: 0; right: 0;
+    width: 100%; min-width: unset; max-width: unset;
+    height: auto; max-height: 65vh;
+    border-left: none; border-top: 2px solid #0f3460;
+    transform: translateY(100%);
+    transition: transform 0.3s ease;
+    z-index: 1005; overflow-y: auto;
+    /* Drag handle indicator */
+    padding-top: 0;
+  }
+  #sidebar::before {
+    content: ''; display: block; width: 36px; height: 4px;
+    background: #3a5a8a; border-radius: 2px;
+    margin: 10px auto 4px;
+  }
+  #sidebar.mobile-open { transform: translateY(0); }
+
+  /* Show mobile-only elements */
+  #mobile-hud { display: flex; }
+  #mobile-panel-toggle { display: flex; }
+
+  /* Bigger touch targets */
+  .tower-btn { min-height: 54px; padding: 10px 12px; }
+  #start-wave-btn { padding: 13px; font-size: 15px; }
+  #cancel-btn, #save-game-btn { padding: 10px; font-size: 13px; }
+  #upgrade-btn, #move-tower-btn, #sell-btn { padding: 10px; font-size: 13px; }
+
+  /* Location picker narrower on small screens */
+  .loc-card, #saved-game-card { width: 94vw; padding: 14px 16px; }
+}
 </style>
 </head>
 <body>
@@ -211,6 +285,15 @@ body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; he
   <div id="map"></div>
   <canvas id="game-canvas"></canvas>
   <div id="placement-overlay"></div>
+
+  <!-- Mobile-only top HUD bar -->
+  <div id="mobile-hud">
+    <div class="m-stat">W <span class="m-val" id="m-wave">0/20</span></div>
+    <div class="m-stat">♥ <span class="m-val" id="m-lives">20</span></div>
+    <div class="m-stat">💰 <span class="m-val" id="m-gold">150</span></div>
+    <div class="m-stat">⭐ <span class="m-val" id="m-score">0</span></div>
+    <div id="m-wave-status">Place towers</div>
+  </div>
 
   <div id="location-picker">
     <h1>MAP TOWER DEFENSE</h1>
@@ -333,6 +416,8 @@ body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; he
     <button id="save-game-btn" onclick="saveGame()" disabled>💾 Save Game</button>
   </div>
 </div>
+
+<button id="mobile-panel-toggle" onclick="toggleMobilePanel()">☰</button>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
@@ -486,6 +571,35 @@ function initMap(lat, lng) {
   });
   placementOverlay.addEventListener('click', onPlacementClick);
   document.addEventListener('keydown', e => { if (e.key === 'Escape') cancelPlacement(); });
+
+  // Touch support for placement overlay
+  placementOverlay.addEventListener('touchmove', e => {
+    e.preventDefault();
+    const t = e.touches[0];
+    const r = canvas.getBoundingClientRect();
+    mouseX = t.clientX - r.left;
+    mouseY = t.clientY - r.top;
+  }, { passive: false });
+  placementOverlay.addEventListener('touchend', e => {
+    e.preventDefault();
+    const t = e.changedTouches[0];
+    onPlacementClick({ clientX: t.clientX, clientY: t.clientY });
+  }, { passive: false });
+
+  // Touch tower selection with larger hit radius for fingers
+  document.getElementById('game-container').addEventListener('touchend', e => {
+    if (gs.selectedTowerType || gs.movingTowerId) return;
+    const t = e.changedTouches[0];
+    const r = canvas.getBoundingClientRect();
+    const cx = t.clientX - r.left, cy = t.clientY - r.top;
+    let clicked = null, minD = 28;
+    for (const [, tw] of gs.towers) {
+      const d = Math.hypot(tw.x - cx, tw.y - cy);
+      if (d < minD) { minD = d; clicked = tw; }
+    }
+    if (clicked) { e.stopPropagation(); selectTower(clicked.id); }
+    else if (gs.selectedTowerId) { gs.selectedTowerId = null; hideSelectedTowerPanel(); }
+  }, { capture: true, passive: false });
 }
 
 function resizeCanvas() {
@@ -896,6 +1010,7 @@ function selectTowerType(type) {
   document.querySelectorAll('.tower-btn').forEach(b => b.classList.toggle('selected', b.dataset.type === type));
   placementOverlay.style.display = 'block';
   document.getElementById('cancel-btn').style.display = 'block';
+  closeMobilePanel();
 }
 
 function cancelPlacement() {
@@ -914,6 +1029,7 @@ function startMovingTower() {
   hideSelectedTowerPanel();
   placementOverlay.style.display = 'block';
   document.getElementById('cancel-btn').style.display = 'block';
+  closeMobilePanel();
 }
 
 function isValidPlacement(x, y) {
@@ -1084,6 +1200,7 @@ function startNextWave() {
   gs.wave++;
   document.getElementById('start-wave-btn').disabled = true;
   document.getElementById('wave-status').textContent = `Wave ${gs.wave} in progress...`;
+  setMobileWaveStatus(`Wave ${gs.wave}…`);
   updateHUD();
   updateWavePreview();
 
@@ -1124,6 +1241,7 @@ function checkWaveComplete() {
   updateWavePreview();
   if (gs.wave >= WAVES.length) { victory(); return; }
   document.getElementById('wave-status').textContent = `Wave ${gs.wave} cleared! +${bonus} gold`;
+  setMobileWaveStatus(`Cleared! +${bonus}g`);
   document.getElementById('start-wave-btn').disabled = false;
   document.getElementById('start-wave-btn').textContent = `Start Wave ${gs.wave+1}`;
   updateTowerButtons();
@@ -1181,6 +1299,11 @@ function updateHUD() {
   document.getElementById('hud-lives').textContent = gs.lives;
   document.getElementById('hud-gold').textContent  = gs.gold;
   document.getElementById('hud-score').textContent = gs.score;
+  // Mobile HUD
+  document.getElementById('m-wave').textContent  = `${gs.wave}/${WAVES.length}`;
+  document.getElementById('m-lives').textContent = gs.lives;
+  document.getElementById('m-gold').textContent  = gs.gold;
+  document.getElementById('m-score').textContent = gs.score;
   updateTowerButtons();
   if (gs.selectedTowerId) updateSelectedTowerPanel();
 }
@@ -1579,12 +1702,33 @@ function restoreSave(save) {
   document.getElementById('save-game-btn').disabled = false;
 }
 
-// ─── 17. BOOT ────────────────────────────────────────────────────────────────
+// ─── 17. MOBILE PANEL ────────────────────────────────────────────────────────
+function toggleMobilePanel() {
+  const sidebar = document.getElementById('sidebar');
+  const fab = document.getElementById('mobile-panel-toggle');
+  const isOpen = sidebar.classList.toggle('mobile-open');
+  fab.textContent = isOpen ? '✕' : '☰';
+}
+
+function closeMobilePanel() {
+  const sidebar = document.getElementById('sidebar');
+  sidebar.classList.remove('mobile-open');
+  const fab = document.getElementById('mobile-panel-toggle');
+  if (fab) fab.textContent = '☰';
+}
+
+function setMobileWaveStatus(text) {
+  const el = document.getElementById('m-wave-status');
+  if (el) el.textContent = text;
+}
+
+// ─── 18. BOOT ────────────────────────────────────────────────────────────────
 window.addEventListener('load', () => {
   initMap();
   document.getElementById('loading-overlay').style.display = 'none';
   document.getElementById('location-picker').style.display = 'flex';
   showSavedGameCard();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 });
 </script>
 </body>
