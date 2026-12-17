@@ -521,9 +521,18 @@ const OVERPASS_ENDPOINTS = [
 ];
 const OVERPASS_TIMEOUT_MS = 20000; // per server
 
-function buildOverpassQuery() {
+// Current view padded 5% and snapped outward to a ~450 m grid, so the same
+// place always gives the same area (and a cached map can be reused).
+const BBOX_GRID = 0.004;
+function getQueryBBox() {
   const b = leafMap.getBounds().pad(0.05);
-  const bbox = `${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`;
+  const dn = v => +(Math.floor(v / BBOX_GRID) * BBOX_GRID).toFixed(4);
+  const up = v => +(Math.ceil(v / BBOX_GRID) * BBOX_GRID).toFixed(4);
+  return { s: dn(b.getSouth()), w: dn(b.getWest()), n: up(b.getNorth()), e: up(b.getEast()) };
+}
+
+function buildOverpassQuery(bb) {
+  const bbox = `${bb.s},${bb.w},${bb.n},${bb.e}`;
   return `[out:json][timeout:25];(way["highway"~"^(primary|secondary|tertiary|residential|unclassified|living_street|pedestrian|footway|steps|path)$"](${bbox}););out body;>;out skel qt;`;
 }
 
@@ -558,29 +567,86 @@ async function fetchOverpass(query) {
   throw lastErr || new Error('All Overpass servers failed');
 }
 
-function getCacheKey() {
-  const b = leafMap.getBounds().pad(0.05);
-  return `mtd_${b.getSouth().toFixed(3)}_${b.getWest().toFixed(3)}_${b.getNorth().toFixed(3)}_${b.getEast().toFixed(3)}`;
+// ─── Road-data cache (IndexedDB, survives reloads) ──────────────────────────
+// Each fetched area is stored once; any later view that fits inside a stored
+// area is served from it without asking Overpass again.
+const ROAD_DB = 'mtd_roads', ROAD_STORE = 'areas';
+const ROAD_CACHE_TTL = 30 * 24 * 3600 * 1000; // 30 days
+const ROAD_CACHE_MAX = 60;                    // areas kept
+
+function openRoadDB() {
+  return new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error('No IndexedDB'));
+    const req = indexedDB.open(ROAD_DB, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(ROAD_STORE, { keyPath: 'key' });
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbAll(db) {
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(ROAD_STORE, 'readonly').objectStore(ROAD_STORE).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+// Keep only what parseRoadData needs: node coords and way node lists.
+function compactRoadData(data) {
+  const elements = [];
+  for (const el of data.elements) {
+    if (el.type === 'node') elements.push({ type: 'node', id: el.id, lat: el.lat, lon: el.lon });
+    else if (el.type === 'way') elements.push({ type: 'way', id: el.id, nodes: el.nodes });
+  }
+  return { elements };
+}
+
+async function getCachedRoads(bb) {
+  try {
+    const db = await openRoadDB();
+    const now = Date.now();
+    const hit = (await idbAll(db)).find(r =>
+      now - r.ts < ROAD_CACHE_TTL &&
+      r.bb.s <= bb.s && r.bb.w <= bb.w && r.bb.n >= bb.n && r.bb.e >= bb.e);
+    if (hit) { // mark as recently used
+      hit.used = now;
+      db.transaction(ROAD_STORE, 'readwrite').objectStore(ROAD_STORE).put(hit);
+    }
+    db.close();
+    return hit ? hit.data : null;
+  } catch (e) { return null; }
+}
+
+async function saveCachedRoads(bb, data) {
+  try {
+    const db = await openRoadDB();
+    const now = Date.now();
+    const all = await idbAll(db);
+    const store = db.transaction(ROAD_STORE, 'readwrite').objectStore(ROAD_STORE);
+    // Drop expired areas, and the least recently used ones beyond the limit
+    const keep = all.filter(r => now - r.ts < ROAD_CACHE_TTL).sort((a, b) => b.used - a.used);
+    for (const r of all) if (now - r.ts >= ROAD_CACHE_TTL) store.delete(r.key);
+    for (const r of keep.slice(ROAD_CACHE_MAX - 1)) store.delete(r.key);
+    store.put({ key: `${bb.s}_${bb.w}_${bb.n}_${bb.e}`, bb, ts: now, used: now, data });
+    await new Promise(res => { store.transaction.oncomplete = res; store.transaction.onerror = res; });
+    db.close();
+  } catch (e) { /* storage unavailable or full — ignore */ }
 }
 
 async function fetchRoadData() {
-  const key = getCacheKey();
+  const bb = getQueryBBox();
   let data;
 
   // 1. Try cache
-  try {
-    const cached = sessionStorage.getItem(key);
-    if (cached) {
-      const parsed = JSON.parse(cached);
-      if (Date.now() - parsed.ts < 600000) data = parsed.data;
-    }
-  } catch(e) { /* ignore cache errors */ }
+  setLoadingMsg('Checking saved maps...');
+  data = await getCachedRoads(bb);
 
   // 2. Try Overpass API (several servers, 20s each)
   if (!data) {
     try {
-      data = await fetchOverpass(buildOverpassQuery());
-      try { sessionStorage.setItem(key, JSON.stringify({ ts: Date.now(), data })); } catch(e) { /* quota exceeded — ignore */ }
+      data = compactRoadData(await fetchOverpass(buildOverpassQuery(bb)));
+      saveCachedRoads(bb, data); // no need to wait
     } catch(e) {
       console.warn('Overpass failed, using fallback:', e.message);
       setLoadingMsg('Map server unavailable — using built-in road data...');
