@@ -513,11 +513,49 @@ function onViewChange() {
 }
 
 // ─── 5. OVERPASS / ROAD GRAPH ─────────────────────────────────────────────────
+// Several public Overpass servers; if one is overloaded or down, the next is tried.
+const OVERPASS_ENDPOINTS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
+const OVERPASS_TIMEOUT_MS = 20000; // per server
+
 function buildOverpassQuery() {
   const b = leafMap.getBounds().pad(0.05);
   const bbox = `${b.getSouth()},${b.getWest()},${b.getNorth()},${b.getEast()}`;
-  const q = `[out:json][timeout:25];(way["highway"~"^(primary|secondary|tertiary|residential|unclassified|living_street|pedestrian|footway|steps|path)$"](${bbox}););out body;>;out skel qt;`;
-  return `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(q)}`;
+  return `[out:json][timeout:25];(way["highway"~"^(primary|secondary|tertiary|residential|unclassified|living_street|pedestrian|footway|steps|path)$"](${bbox}););out body;>;out skel qt;`;
+}
+
+async function fetchOverpass(query) {
+  let lastErr;
+  for (let i = 0; i < OVERPASS_ENDPOINTS.length; i++) {
+    const url = OVERPASS_ENDPOINTS[i];
+    setLoadingMsg(i === 0
+      ? 'Connecting to OpenStreetMap...'
+      : `Map server busy — trying backup server ${i}/${OVERPASS_ENDPOINTS.length - 1}...`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), OVERPASS_TIMEOUT_MS);
+    try {
+      // POST with a form body: no URL length limit and no CORS preflight.
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+        body: 'data=' + encodeURIComponent(query),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const json = await res.json();
+      if (!json || !Array.isArray(json.elements)) throw new Error('Unexpected response');
+      return json;
+    } catch (e) {
+      lastErr = e;
+      console.warn(`Overpass ${url} failed:`, e.name === 'AbortError' ? 'timeout' : e.message);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw lastErr || new Error('All Overpass servers failed');
 }
 
 function getCacheKey() {
@@ -538,16 +576,10 @@ async function fetchRoadData() {
     }
   } catch(e) { /* ignore cache errors */ }
 
-  // 2. Try Overpass API (10s timeout)
+  // 2. Try Overpass API (several servers, 20s each)
   if (!data) {
-    setLoadingMsg('Connecting to OpenStreetMap...');
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
-      const res = await fetch(buildOverpassQuery(), { signal: controller.signal });
-      clearTimeout(timer);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      data = await res.json();
+      data = await fetchOverpass(buildOverpassQuery());
       try { sessionStorage.setItem(key, JSON.stringify({ ts: Date.now(), data })); } catch(e) { /* quota exceeded — ignore */ }
     } catch(e) {
       console.warn('Overpass failed, using fallback:', e.message);
