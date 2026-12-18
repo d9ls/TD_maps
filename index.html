@@ -59,6 +59,9 @@ body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; he
 
 #move-base-btn { display: none; width: 100%; margin-top: 8px; padding: 6px; font-size: 12px; background: #1a3a2a; color: #9fe8b0; border: 1px solid #2e6a45; border-radius: 6px; cursor: pointer; }
 #move-base-btn:hover, #move-base-btn.selected { background: #2e6a45; color: #fff; }
+#speed-btn { width: 100%; margin-top: 6px; padding: 7px; background: #222c40; border: 1px solid #3a4a6a; color: #cfd8ff; font-size: 12px; font-weight: bold; cursor: pointer; border-radius: 4px; }
+#speed-btn:hover { background: #2e3a56; }
+#speed-btn.fast { background: #3a2e10; border-color: #c9a227; color: #ffd75e; }
 #cancel-btn {
   width: 100%; padding: 7px; background: #333; border: 1px solid #555;
   color: #aaa; font-size: 12px; cursor: pointer; border-radius: 4px;
@@ -333,6 +336,7 @@ body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; he
 
   <div id="action-panel">
     <button id="start-wave-btn" onclick="startNextWave()" disabled>Start Wave</button>
+    <button id="speed-btn" onclick="cycleSpeed()" title="Change game speed (key: F)">⏩ Speed 1x</button>
     <button id="cancel-btn" onclick="cancelPlacement()">Cancel (Esc)</button>
     <button id="save-game-btn" onclick="saveGame()" disabled>💾 Save Game</button>
   </div>
@@ -399,7 +403,21 @@ const gs = {
   selectedTowerType: null, selectedTowerId: null, movingTowerId: null,
   nextEid: 1, nextTid: 1, nextPid: 1,
   lastTs: 0,
+  speed: 1,      // 1x / 2x / 3x
+  gameTime: 0,   // ms of game time; runs only during waves, scaled by speed
 };
+const GAME_SPEEDS = [1, 2, 3];
+const gameNow = () => gs.gameTime;
+
+function cycleSpeed() {
+  const i = GAME_SPEEDS.indexOf(gs.speed);
+  setSpeed(GAME_SPEEDS[(i + 1) % GAME_SPEEDS.length]);
+}
+function setSpeed(v) {
+  gs.speed = v;
+  const btn = document.getElementById('speed-btn');
+  if (btn) { btn.textContent = `⏩ Speed ${v}x`; btn.classList.toggle('fast', v > 1); }
+}
 
 let mouseX = 0, mouseY = 0;
 let waveSpawner = null; // { groups, activeEnemiesLeft }
@@ -491,7 +509,10 @@ function initMap(lat, lng) {
     mouseY = e.clientY - r.top;
   });
   placementOverlay.addEventListener('click', onPlacementClick);
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') cancelPlacement(); });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') cancelPlacement();
+    if ((e.key === 'f' || e.key === 'F') && !(e.target instanceof HTMLInputElement)) cycleSpeed();
+  });
 }
 
 function resizeCanvas() {
@@ -1094,14 +1115,14 @@ function updateEnemyPx(e) {
 
 function updateEnemy(e, dt) {
   // Poison tick
-  if (e.poisonTicks > 0 && Date.now() >= e.nextPoisonTick) {
+  if (e.poisonTicks > 0 && gameNow() >= e.nextPoisonTick) {
     e.hp -= e.poisonDmg;
     e.poisonTicks--;
-    e.nextPoisonTick = Date.now() + 500;
+    e.nextPoisonTick = gameNow() + 500;
     if (e.hp <= 0) { killEnemy(e); return; }
   }
 
-  const now = Date.now();
+  const now = gameNow();
   const slow = (now < e.slowUntil) ? e.slowFactor : 1;
   const pixPerMs = e.spd * slow / 1000;
 
@@ -1294,7 +1315,7 @@ function sellSelectedTower() {
 }
 
 function updateTower(t, dt) {
-  const now = performance.now();
+  const now = gameNow();
   if (now - t.lastAttack < 1000/t.spd) return;
   // Find target: furthest along path
   let best = null, bestProg = -1;
@@ -1342,8 +1363,8 @@ function applyDamage(p, target) {
     }
   } else {
     target.hp -= Math.max(1, p.dmg - target.armor);
-    if (p.slow) { target.slowFactor = p.slow; target.slowUntil = Date.now() + (p.slowDur||2000); }
-    if (p.poisonTicks && target.hp > 0) { target.poisonTicks = p.poisonTicks; target.poisonDmg = p.dmg; target.nextPoisonTick = Date.now() + 500; }
+    if (p.slow) { target.slowFactor = p.slow; target.slowUntil = gameNow() + (p.slowDur||2000); }
+    if (p.poisonTicks && target.hp > 0) { target.poisonTicks = p.poisonTicks; target.poisonDmg = p.dmg; target.nextPoisonTick = gameNow() + 500; }
     if (target.hp <= 0) killEnemy(target);
   }
   // Count kill for tower
@@ -1373,18 +1394,16 @@ function startNextWave() {
   }
   spawnQueue.sort((a,b) => a.delay - b.delay);
 
-  let remaining = spawnQueue.length;
-  const waveStart = performance.now();
+  // Spawns follow the game clock, so they speed up with the game
+  const start = gameNow();
+  waveSpawner = { queue: spawnQueue.map(q => ({ type: q.type, at: start + q.delay })), done: spawnQueue.length === 0 };
+}
 
-  waveSpawner = { remaining, done: false };
-  for (const sq of spawnQueue) {
-    setTimeout(() => {
-      if (gs.phase !== 'wave') return;
-      spawnEnemy(sq.type);
-      waveSpawner.remaining--;
-      if (waveSpawner.remaining <= 0) waveSpawner.done = true;
-    }, sq.delay);
-  }
+function updateSpawner() {
+  if (!waveSpawner || waveSpawner.done) return;
+  const q = waveSpawner.queue;
+  while (q.length && q[0].at <= gameNow()) spawnEnemy(q.shift().type);
+  if (!q.length) waveSpawner.done = true;
 }
 
 function checkWaveComplete() {
@@ -1669,7 +1688,7 @@ function drawEnemies() {
   for (const [, e] of gs.enemies) {
     ctx.save();
     // Slow effect
-    if (Date.now() < e.slowUntil) { ctx.shadowBlur = 8; ctx.shadowColor = '#44aaff'; }
+    if (gameNow() < e.slowUntil) { ctx.shadowBlur = 8; ctx.shadowColor = '#44aaff'; }
     // Body
     ctx.fillStyle = e.color;
     ctx.beginPath(); ctx.arc(e.x, e.y, e.sz, 0, Math.PI*2); ctx.fill();
@@ -1735,10 +1754,16 @@ function gameLoop(ts) {
   if (!mapReady) { render(); return; }
 
   if (gs.phase === 'wave') {
-    for (const [, e] of [...gs.enemies]) updateEnemy(e, dt);
-    for (const [, t] of gs.towers) updateTower(t, dt);
-    for (const [, p] of [...gs.projectiles]) updateProjectile(p, dt);
-    checkWaveComplete();
+    // At higher speed the simulation runs several normal-sized steps per frame,
+    // so fast enemies and projectiles still behave exactly as at 1x
+    for (let step = 0; step < gs.speed && gs.phase === 'wave'; step++) {
+      gs.gameTime += dt;
+      updateSpawner();
+      for (const [, e] of [...gs.enemies]) updateEnemy(e, dt);
+      for (const [, t] of gs.towers) updateTower(t, dt);
+      for (const [, p] of [...gs.projectiles]) updateProjectile(p, dt);
+      checkWaveComplete();
+    }
   }
 
   // Tower click detection (canvas has pointer-events:none; detect via leaflet click)
