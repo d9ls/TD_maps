@@ -349,6 +349,15 @@ body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; he
 // ─── 1. CONFIG ───────────────────────────────────────────────────────────────
 const MAP_CENTER = [59.3250, 18.0710]; // Gamla Stan, Stockholm
 const MAP_ZOOM = 16;
+// All game distances (tower range, speeds, splash, spacing) are given in pixels
+// at MAP_ZOOM. zs() converts them to screen pixels at the current zoom, so the
+// game plays the same whatever the zoom level.
+const MIN_ZOOM = 15, MAX_ZOOM = 18;
+const zs = () => leafMap ? Math.pow(2, leafMap.getZoom() - MAP_ZOOM) : 1;
+// Icons grow and shrink with zoom too, but less, so they stay readable
+const iconScale = () => Math.min(1.6, Math.max(0.65, zs()));
+// Metres covered by one game unit (a pixel at MAP_ZOOM) at a latitude
+const metresPerUnit = lat => 156543.03392 * Math.cos(lat * Math.PI / 180) / Math.pow(2, MAP_ZOOM);
 const GRID = 16;
 
 const TOWER_DEFS = {
@@ -485,7 +494,7 @@ function startAtLocation(lat, lng, label) {
 // ─── 4. MAP INIT ──────────────────────────────────────────────────────────────
 function initMap(lat, lng) {
   const center = (lat && lng) ? [lat, lng] : MAP_CENTER;
-  leafMap = L.map('map', { zoomControl: true }).setView(center, MAP_ZOOM);
+  leafMap = L.map('map', { zoomControl: true, minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM }).setView(center, MAP_ZOOM);
   // OpenStreetMap's own tiles (no API key needed), darkened with CSS (.dark-tiles)
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
@@ -500,7 +509,7 @@ function initMap(lat, lng) {
   window.addEventListener('resize', () => { resizeCanvas(); roadPixelSetDirty = true; onViewChange(); });
 
   leafMap.on('movestart', () => { if (gs.phase === 'wave') leafMap.dragging.disable(); });
-  leafMap.on('move zoom', onViewChange);
+  leafMap.on('move zoom moveend zoomend viewreset', onViewChange);
   leafMap.on('click', onMapClick);
 
   placementOverlay.addEventListener('mousemove', e => {
@@ -536,6 +545,7 @@ function onViewChange() {
   for (const [, n] of roadGraph.nodes) { const p = ll2px(n.lat, n.lng); n.x = p.x; n.y = p.y; }
   for (const [, t] of gs.towers) { const p = ll2px(t.lat, t.lng); t.x = p.x; t.y = p.y; }
   for (const [, e] of gs.enemies) updateEnemyPx(e);
+  for (const [, p] of gs.projectiles) { const q = ll2px(p.lat, p.lng); p.x = q.x; p.y = q.y; }
   roadPixelSetDirty = true;
 }
 
@@ -743,7 +753,7 @@ function rebuildRoadPixelSet() {
       drawn.add(key);
       const nodeB = roadGraph.nodes.get(bid);
       if (!nodeB) continue;
-      rasterizeSeg(nodeA.x, nodeA.y, nodeB.x, nodeB.y, 18);
+      rasterizeSeg(nodeA.x, nodeA.y, nodeB.x, nodeB.y, 18 * zs());
     }
   }
 }
@@ -965,8 +975,8 @@ function planBase(x, y) {
   if (snap) { pos.lat = road.lat; pos.lng = road.lng; }
   let ok = metresBetween(origin, pos) <= BASE_MOVE_MAX_M;
   for (const [, t] of gs.towers) {
-    if (Math.hypot(t.x - pos.x, t.y - pos.y) < 28) ok = false;               // on a tower
-    if (!snap && distToSegment(t.x, t.y, pos.x, pos.y, road.x, road.y) < 18) ok = false; // new road through a tower
+    if (Math.hypot(t.x - pos.x, t.y - pos.y) < 28 * zs()) ok = false;               // on a tower
+    if (!snap && distToSegment(t.x, t.y, pos.x, pos.y, road.x, road.y) < 18 * zs()) ok = false; // new road through a tower
   }
   return { ok, snap, roadId: near.id, road, pos };
 }
@@ -1124,7 +1134,7 @@ function updateEnemy(e, dt) {
 
   const now = gameNow();
   const slow = (now < e.slowUntil) ? e.slowFactor : 1;
-  const pixPerMs = e.spd * slow / 1000;
+  const pixPerMs = e.spd * slow * zs() / 1000;
 
   if (e.flying) {
     const a = ll2px(e.flyFrom.lat, e.flyFrom.lng);
@@ -1206,11 +1216,12 @@ function startMovingTower() {
 }
 
 function isValidPlacement(x, y) {
+  if (roadPixelSetDirty) { rebuildRoadPixelSet(); roadPixelSetDirty = false; }
   const gx = Math.floor(x/GRID), gy = Math.floor(y/GRID);
   if (roadGraph.roadPixelSet.has(`${gx},${gy}`)) return false;
   for (const [, t] of gs.towers) {
     if (t.id === gs.movingTowerId) continue; // exclude the tower being moved
-    if (Math.hypot(t.x-x, t.y-y) < 32) return false;
+    if (Math.hypot(t.x-x, t.y-y) < 32 * zs()) return false;
   }
   return true;
 }
@@ -1321,7 +1332,7 @@ function updateTower(t, dt) {
   let best = null, bestProg = -1;
   for (const [, e] of gs.enemies) {
     const d = Math.hypot(e.x-t.x, e.y-t.y);
-    if (d > t.range) continue;
+    if (d > t.range * zs()) continue;
     const prog = e.flying ? e.flyProgress*1000 : e.pathIdx + e.progress;
     if (prog > bestProg) { bestProg = prog; best = e; }
   }
@@ -1330,7 +1341,7 @@ function updateTower(t, dt) {
   // Spawn projectile
   gs.projectiles.set(gs.nextPid, {
     id: gs.nextPid++, towerId: t.id, targetId: best.id,
-    x: t.x, y: t.y, spd: t.projSpd, towerType: t.type,
+    x: t.x, y: t.y, lat: t.lat, lng: t.lng, spd: t.projSpd, towerType: t.type,
     dmg: t.dmg, armor: 0, slow: t.slow, slowDur: t.slowDur,
     splashR: t.splashR, poisonTicks: t.poisonTicks, tickMs: t.tickMs,
     color: TOWER_DEFS[t.type].color,
@@ -1342,7 +1353,7 @@ function updateProjectile(p, dt) {
   if (!target) { gs.projectiles.delete(p.id); return; }
   const dx = target.x - p.x, dy = target.y - p.y;
   const dist = Math.hypot(dx, dy);
-  const move = p.spd * dt / 1000;
+  const move = p.spd * zs() * dt / 1000;
   if (dist <= move + 2) {
     // Hit
     applyDamage(p, target);
@@ -1350,13 +1361,14 @@ function updateProjectile(p, dt) {
   } else {
     p.x += (dx/dist)*move;
     p.y += (dy/dist)*move;
+    const ll = px2ll(p.x, p.y); p.lat = ll.lat; p.lng = ll.lng; // survives pan/zoom
   }
 }
 
 function applyDamage(p, target) {
   if (p.splashR) {
     for (const [, e] of gs.enemies) {
-      if (Math.hypot(e.x-target.x, e.y-target.y) <= p.splashR) {
+      if (Math.hypot(e.x-target.x, e.y-target.y) <= p.splashR * zs()) {
         e.hp -= Math.max(1, p.dmg - e.armor);
         if (e.hp <= 0) killEnemy(e);
       }
@@ -1513,7 +1525,7 @@ function updateSelectedTowerPanel() {
   document.getElementById('sel-tower-name').textContent = def.label;
   document.getElementById('sel-tower-lvl').textContent  = `Level: ${t.lvl+1}`;
   document.getElementById('sel-tower-dmg').textContent  = `Damage: ${t.dmg}`;
-  document.getElementById('sel-tower-range').textContent= `Range: ${t.range}px`;
+  document.getElementById('sel-tower-range').textContent= `Range: ${Math.round(t.range * metresPerUnit(t.lat))} m`;
   document.getElementById('sel-tower-kills').textContent= `Kills: ${t.kills}`;
   const upgBtn = document.getElementById('upgrade-btn');
   if (t.lvl < def.upgrades.length) {
@@ -1611,6 +1623,8 @@ function drawTower(t, alpha) {
   const sel = t.id === gs.selectedTowerId;
   const moving = t.id === gs.movingTowerId;
   ctx.save();
+  const k = iconScale();
+  ctx.translate(t.x, t.y); ctx.scale(k, k); ctx.translate(-t.x, -t.y);
   ctx.globalAlpha = (moving ? 0.35 : 1) * (alpha ?? 1);
 
   // Outer glow for selected
@@ -1679,14 +1693,16 @@ function drawTowerRange(t) {
   ctx.strokeStyle = 'rgba(255,255,255,0.3)';
   ctx.fillStyle   = 'rgba(255,255,255,0.05)';
   ctx.lineWidth = 1; ctx.setLineDash([4,4]);
-  ctx.beginPath(); ctx.arc(t.x, t.y, t.range, 0, Math.PI*2);
+  ctx.beginPath(); ctx.arc(t.x, t.y, t.range * zs(), 0, Math.PI*2);
   ctx.fill(); ctx.stroke();
   ctx.setLineDash([]); ctx.restore();
 }
 
 function drawEnemies() {
+  const k = iconScale();
   for (const [, e] of gs.enemies) {
     ctx.save();
+    ctx.translate(e.x, e.y); ctx.scale(k, k); ctx.translate(-e.x, -e.y);
     // Slow effect
     if (gameNow() < e.slowUntil) { ctx.shadowBlur = 8; ctx.shadowColor = '#44aaff'; }
     // Body
@@ -1730,7 +1746,7 @@ function drawPlacementPreview() {
   ctx.strokeStyle = valid ? 'rgba(100,255,100,0.35)' : 'rgba(255,100,100,0.35)';
   ctx.fillStyle   = valid ? 'rgba(100,255,100,0.06)' : 'rgba(255,100,100,0.06)';
   ctx.lineWidth = 1; ctx.setLineDash([5,5]);
-  ctx.beginPath(); ctx.arc(mouseX, mouseY, def.range, 0, Math.PI*2);
+  ctx.beginPath(); ctx.arc(mouseX, mouseY, def.range * zs(), 0, Math.PI*2);
   ctx.fill(); ctx.stroke();
   ctx.setLineDash([]);
   // Tower preview using the nice tower drawing
