@@ -81,6 +81,17 @@ body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; he
 }
 #upgrade-btn:hover:not(:disabled) { background: #3a8a3a; }
 #upgrade-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+#upgrade-info { font-size: 11px; color: #9fb8d8; margin-top: 8px; }
+#path-choice { display: none; margin-top: 8px; }
+#path-choice::before { content: 'Choose an upgrade path:'; display: block; font-size: 11px; color: #ffd700; margin-bottom: 4px; }
+.path-btn {
+  width: 100%; padding: 6px 8px; margin-top: 4px; text-align: left; cursor: pointer;
+  background: #18263e; border: 1px solid #3a5070; border-left: 4px solid var(--pc, #888);
+  color: #dde; font-size: 11px; border-radius: 4px; line-height: 1.35;
+}
+.path-btn:hover:not(:disabled) { background: #22365a; }
+.path-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.path-btn b { color: var(--pc, #fff); }
 #move-tower-btn {
   width: 100%; padding: 7px; background: #2a4a6a; border: 1px solid #4a7aaa;
   color: #7fb8df; font-size: 12px; cursor: pointer; border-radius: 4px; margin-top: 4px;
@@ -329,7 +340,13 @@ body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; he
     <div class="sel-stat" id="sel-tower-dmg"></div>
     <div class="sel-stat" id="sel-tower-range"></div>
     <div class="sel-stat" id="sel-tower-kills"></div>
+    <div class="sel-stat" id="sel-tower-special"></div>
+    <div id="upgrade-info"></div>
     <button id="upgrade-btn" onclick="upgradeSelectedTower()">Upgrade</button>
+    <div id="path-choice">
+      <button class="path-btn" id="path-btn-0" onclick="upgradeSelectedTower(0)"></button>
+      <button class="path-btn" id="path-btn-1" onclick="upgradeSelectedTower(1)"></button>
+    </div>
     <button id="move-tower-btn" onclick="startMovingTower()">Move</button>
     <button id="sell-btn" onclick="sellSelectedTower()">Sell Tower</button>
   </div>
@@ -367,6 +384,58 @@ const TOWER_DEFS = {
   splash: { label:'Cannon',  cost:125, dmg:32, range:115, spd:0.55, projSpd:180, color:'#cc7744', splashR:45, upgrades:[{cost:130,dmg:48,range:125,splashR:55},{cost:250,dmg:75,range:140,splashR:70}] },
   poison: { label:'Poison',  cost:90,  dmg:4,  range:100, spd:0.8,  projSpd:160, color:'#77aa44', poisonTicks:8, tickMs:500, upgrades:[{cost:90,dmg:6,poisonTicks:10},{cost:180,dmg:10,poisonTicks:12}] },
 };
+
+// After the two regular upgrades each tower chooses one of two paths with two
+// tiers each. Any stat in a tier is set on the tower. Special stats:
+//   multishot  targets per shot          critChance/critMult  critical hits
+//   pierce     armour ignored            stunChance/stunDur   stop the enemy (not bosses)
+//   areaEffects slow/poison/stun hit everything in the splash
+//   poisonDmg  poison damage per tick (default: the shot's damage)
+//   spread     poison jumps to enemies this close when a poisoned enemy dies
+//   shred      armour removed per hit    vuln/vulnDur         enemy takes extra damage
+const UPGRADE_PATHS = {
+  basic: [
+    { name: 'Rapid Fire', color: '#ffcc44', tiers: [
+      { cost: 200, name: 'Quick Draw',   desc: 'Fires almost twice as fast',    spd: 2.2, dmg: 30 },
+      { cost: 400, name: 'Arrow Storm',  desc: 'Even faster, hits 2 targets',   spd: 3.5, dmg: 36, multishot: 2 } ] },
+    { name: 'Longbow', color: '#88ddff', tiers: [
+      { cost: 220, name: 'Bodkin Arrows', desc: 'Longer range, ignores 8 armour', dmg: 55, range: 160, pierce: 8 },
+      { cost: 420, name: 'Hawkeye',       desc: '20% critical hits (×2.5)',      dmg: 85, range: 190, pierce: 15, critChance: 0.2, critMult: 2.5 } ] },
+  ],
+  sniper: [
+    { name: 'Assassin', color: '#ff5566', tiers: [
+      { cost: 300, name: 'Deadeye',    desc: '30% critical hits (×3)',        dmg: 140, critChance: 0.3, critMult: 3 },
+      { cost: 600, name: 'Headhunter', desc: '45% critical hits (×4), faster', dmg: 180, critChance: 0.45, critMult: 4, spd: 0.55 } ] },
+    { name: 'Suppressor', color: '#ffee88', tiers: [
+      { cost: 280, name: 'Concussive Rounds', desc: '50% chance to stun, ignores 10 armour', dmg: 130, pierce: 10, stunChance: 0.5, stunDur: 700 },
+      { cost: 550, name: 'Railgun',           desc: 'Ignores all armour, 70% stun',         dmg: 220, pierce: 999, stunChance: 0.7, stunDur: 1000, projSpd: 900 } ] },
+  ],
+  slow: [
+    { name: 'Deep Freeze', color: '#aaeeff', tiers: [
+      { cost: 180, name: 'Permafrost',   desc: 'Much stronger, longer slow',  dmg: 16, slow: 0.15, slowDur: 3200 },
+      { cost: 360, name: 'Flash Freeze', desc: '25% chance to freeze solid', dmg: 22, slow: 0.1, stunChance: 0.25, stunDur: 900 } ] },
+    { name: 'Blizzard', color: '#ffffff', tiers: [
+      { cost: 200, name: 'Frost Nova', desc: 'Slows everything in an area', dmg: 14, splashR: 50, areaEffects: true },
+      { cost: 400, name: 'Whiteout',   desc: 'Bigger area, range and rate', dmg: 22, splashR: 75, areaEffects: true, range: 150, spd: 1.3 } ] },
+  ],
+  splash: [
+    { name: 'Mortar', color: '#ffaa55', tiers: [
+      { cost: 300, name: 'Long Barrel',  desc: 'Huge range and blast',     dmg: 100, range: 200, splashR: 80 },
+      { cost: 600, name: 'Siege Mortar', desc: 'Even bigger, harder hits', dmg: 160, range: 240, splashR: 100 } ] },
+    { name: 'Shrapnel', color: '#ff6633', tiers: [
+      { cost: 280, name: 'Incendiary', desc: 'Sets the whole blast on fire', dmg: 90, areaEffects: true, poisonTicks: 6, poisonDmg: 10 },
+      { cost: 520, name: 'Shockwave',  desc: 'Stuns everything it hits',     dmg: 110, areaEffects: true, poisonTicks: 6, poisonDmg: 14, stunChance: 1, stunDur: 500, spd: 0.75 } ] },
+  ],
+  poison: [
+    { name: 'Plague', color: '#bbff44', tiers: [
+      { cost: 220, name: 'Contagion', desc: 'Poison spreads when a victim dies', dmg: 14, spread: 60 },
+      { cost: 440, name: 'Pandemic',  desc: 'Wider spread, longer poison',       dmg: 22, spread: 100, poisonTicks: 16 } ] },
+    { name: 'Corrosive', color: '#ddaa22', tiers: [
+      { cost: 200, name: 'Acid', desc: 'Each hit removes 3 armour',             dmg: 12, shred: 3 },
+      { cost: 400, name: 'Melt', desc: 'Removes 5 armour, +35% damage taken',   dmg: 18, shred: 5, vuln: 1.35, vulnDur: 3000 } ] },
+  ],
+};
+const UPGRADE_META_KEYS = new Set(['cost', 'name', 'desc']);
 
 const ENEMY_DEFS = {
   basic:   { label:'Basic',    hp:70,  spd:52,  reward:10, color:'#e44444', sz:8  },
@@ -1133,7 +1202,7 @@ function updateEnemy(e, dt) {
   }
 
   const now = gameNow();
-  const slow = (now < e.slowUntil) ? e.slowFactor : 1;
+  const slow = now < (e.stunUntil || 0) ? 0 : (now < e.slowUntil) ? e.slowFactor : 1;
   const pixPerMs = e.spd * slow * zs() / 1000;
 
   if (e.flying) {
@@ -1165,6 +1234,16 @@ function updateEnemy(e, dt) {
 }
 
 function killEnemy(e) {
+  if (e.dead) return;
+  e.dead = true;
+  // Plague: poison jumps to nearby enemies
+  if (e.poisonTicks > 0 && e.poisonSpread) {
+    for (const [, o] of gs.enemies) {
+      if (o === e || o.dead || Math.hypot(o.x-e.x, o.y-e.y) > e.poisonSpread * zs()) continue;
+      o.poisonTicks = Math.max(o.poisonTicks, 6); o.poisonDmg = Math.max(o.poisonDmg, e.poisonDmg);
+      o.poisonSpread = e.poisonSpread; o.nextPoisonTick = gameNow() + 500;
+    }
+  }
   gs.gold += e.reward;
   gs.score += e.reward * 10;
   gs.enemies.delete(e.id);
@@ -1256,7 +1335,7 @@ function onPlacementClick(e) {
     slow: def.slow, slowDur: def.slowDur,
     splashR: def.splashR,
     poisonTicks: def.poisonTicks, tickMs: def.tickMs,
-    lastAttack: 0,
+    lastAttack: 0, spent: def.cost, path: null, tier: 0,
   };
   gs.towers.set(tower.id, tower);
   updateHUD();
@@ -1291,33 +1370,55 @@ function selectTower(id) {
   updateSelectedTowerPanel();
 }
 
-function upgradeSelectedTower() {
-  if (!gs.selectedTowerId) return;
+function applyUpgradeStats(t, upg) {
+  for (const [k, v] of Object.entries(upg)) if (!UPGRADE_META_KEYS.has(k)) t[k] = v;
+}
+
+// What the selected tower can buy next: { kind:'basic'|'path'|'choose'|'max', ... }
+function nextUpgrade(t) {
+  const def = TOWER_DEFS[t.type];
+  if (t.lvl < def.upgrades.length) return { kind: 'basic', upg: def.upgrades[t.lvl] };
+  const paths = UPGRADE_PATHS[t.type];
+  if (!paths) return { kind: 'max' };
+  if (t.path == null) return { kind: 'choose', paths };
+  const tiers = paths[t.path].tiers;
+  if ((t.tier || 0) < tiers.length) return { kind: 'path', upg: tiers[t.tier || 0], path: paths[t.path] };
+  return { kind: 'max' };
+}
+
+function upgradeSelectedTower(pathIdx) {
   const t = gs.towers.get(gs.selectedTowerId);
   if (!t) return;
-  const def = TOWER_DEFS[t.type];
-  if (t.lvl >= def.upgrades.length) return;
-  const upg = def.upgrades[t.lvl];
+  const nx = nextUpgrade(t);
+  let upg;
+  if (nx.kind === 'basic') upg = nx.upg;
+  else if (nx.kind === 'path') upg = nx.upg;
+  else if (nx.kind === 'choose' && (pathIdx === 0 || pathIdx === 1)) upg = nx.paths[pathIdx].tiers[0];
+  else return;
   if (gs.gold < upg.cost) return;
   gs.gold -= upg.cost;
-  t.lvl++;
-  if (upg.dmg)       t.dmg = upg.dmg;
-  if (upg.range)     t.range = upg.range;
-  if (upg.slow)      t.slow = upg.slow;
-  if (upg.splashR)   t.splashR = upg.splashR;
-  if (upg.poisonTicks) t.poisonTicks = upg.poisonTicks;
+  t.spent = towerSpent(t) + upg.cost;
+  if (nx.kind === 'basic') t.lvl++;
+  else { if (nx.kind === 'choose') { t.path = pathIdx; t.tier = 0; } t.tier++; }
+  applyUpgradeStats(t, upg);
   updateHUD();
   updateSelectedTowerPanel();
+}
+
+// Gold put into a tower so far (towers from older saves have no 'spent')
+function towerSpent(t) {
+  if (t.spent != null) return t.spent;
+  const def = TOWER_DEFS[t.type];
+  let c = def.cost;
+  for (let i = 0; i < t.lvl; i++) c += def.upgrades[i].cost;
+  return c;
 }
 
 function sellSelectedTower() {
   if (!gs.selectedTowerId) return;
   const t = gs.towers.get(gs.selectedTowerId);
   if (!t) return;
-  const def = TOWER_DEFS[t.type];
-  let totalCost = def.cost;
-  for (let i = 0; i < t.lvl; i++) totalCost += def.upgrades[i].cost;
-  gs.gold += Math.floor(totalCost * 0.5);
+  gs.gold += Math.floor(towerSpent(t) * 0.5);
   gs.towers.delete(gs.selectedTowerId);
   gs.selectedTowerId = null;
   hideSelectedTowerPanel();
@@ -1328,24 +1429,29 @@ function sellSelectedTower() {
 function updateTower(t, dt) {
   const now = gameNow();
   if (now - t.lastAttack < 1000/t.spd) return;
-  // Find target: furthest along path
-  let best = null, bestProg = -1;
+  // Targets: the enemies furthest along their path, up to multishot of them
+  const inRange = [];
   for (const [, e] of gs.enemies) {
-    const d = Math.hypot(e.x-t.x, e.y-t.y);
-    if (d > t.range * zs()) continue;
-    const prog = e.flying ? e.flyProgress*1000 : e.pathIdx + e.progress;
-    if (prog > bestProg) { bestProg = prog; best = e; }
+    if (Math.hypot(e.x-t.x, e.y-t.y) > t.range * zs()) continue;
+    inRange.push({ e, prog: e.flying ? e.flyProgress*1000 : e.pathIdx + e.progress });
   }
-  if (!best) return;
+  if (!inRange.length) return;
+  inRange.sort((a, b) => b.prog - a.prog);
   t.lastAttack = now;
-  // Spawn projectile
-  gs.projectiles.set(gs.nextPid, {
-    id: gs.nextPid++, towerId: t.id, targetId: best.id,
-    x: t.x, y: t.y, lat: t.lat, lng: t.lng, spd: t.projSpd, towerType: t.type,
-    dmg: t.dmg, armor: 0, slow: t.slow, slowDur: t.slowDur,
-    splashR: t.splashR, poisonTicks: t.poisonTicks, tickMs: t.tickMs,
-    color: TOWER_DEFS[t.type].color,
-  });
+  for (const { e } of inRange.slice(0, t.multishot || 1)) {
+    const crit = t.critChance && Math.random() < t.critChance;
+    gs.projectiles.set(gs.nextPid, {
+      id: gs.nextPid++, towerId: t.id, targetId: e.id,
+      x: t.x, y: t.y, lat: t.lat, lng: t.lng, spd: t.projSpd, towerType: t.type,
+      dmg: crit ? Math.round(t.dmg * (t.critMult || 2)) : t.dmg, crit,
+      slow: t.slow, slowDur: t.slowDur, splashR: t.splashR,
+      poisonTicks: t.poisonTicks, poisonDmg: t.poisonDmg, tickMs: t.tickMs,
+      pierce: t.pierce, stunChance: t.stunChance, stunDur: t.stunDur,
+      areaEffects: t.areaEffects, spread: t.spread,
+      shred: t.shred, vuln: t.vuln, vulnDur: t.vulnDur,
+      color: t.path != null ? UPGRADE_PATHS[t.type][t.path].color : TOWER_DEFS[t.type].color,
+    });
+  }
 }
 
 function updateProjectile(p, dt) {
@@ -1365,23 +1471,48 @@ function updateProjectile(p, dt) {
   }
 }
 
-function applyDamage(p, target) {
-  if (p.splashR) {
-    for (const [, e] of gs.enemies) {
-      if (Math.hypot(e.x-target.x, e.y-target.y) <= p.splashR * zs()) {
-        e.hp -= Math.max(1, p.dmg - e.armor);
-        if (e.hp <= 0) killEnemy(e);
-      }
-    }
-  } else {
-    target.hp -= Math.max(1, p.dmg - target.armor);
-    if (p.slow) { target.slowFactor = p.slow; target.slowUntil = gameNow() + (p.slowDur||2000); }
-    if (p.poisonTicks && target.hp > 0) { target.poisonTicks = p.poisonTicks; target.poisonDmg = p.dmg; target.nextPoisonTick = gameNow() + 500; }
-    if (target.hp <= 0) killEnemy(target);
+// Damage after armour (minus shred and pierce) and vulnerability
+function dealDamage(e, dmg, p) {
+  if (e.dead) return;
+  const armor = Math.max(0, (e.armor - (e.shred || 0)) - (p.pierce || 0));
+  let d = Math.max(1, dmg - armor);
+  if (gameNow() < (e.vulnUntil || 0)) d *= e.vulnMult;
+  e.hp -= d;
+  if (e.hp <= 0) {
+    killEnemy(e);
+    const t = gs.towers.get(p.towerId);
+    if (t) t.kills++;
   }
-  // Count kill for tower
-  const t = gs.towers.get(p.towerId);
-  if (t) t.kills++;
+}
+
+function applyEffects(e, p) {
+  if (e.dead) return;
+  const now = gameNow();
+  if (p.slow) {
+    // never replace a stronger slow with a weaker one
+    if (now >= e.slowUntil || p.slow <= e.slowFactor) e.slowFactor = p.slow;
+    e.slowUntil = Math.max(e.slowUntil, now + (p.slowDur || 2000));
+  }
+  if (p.poisonTicks) {
+    e.poisonTicks = p.poisonTicks; e.poisonDmg = p.poisonDmg || p.dmg;
+    e.poisonSpread = p.spread || 0; e.nextPoisonTick = now + 500;
+  }
+  if (p.stunChance && e.type !== 'boss' && Math.random() < p.stunChance)
+    e.stunUntil = Math.max(e.stunUntil || 0, now + (p.stunDur || 500));
+  if (p.shred) e.shred = Math.min(e.armor, (e.shred || 0) + p.shred);
+  if (p.vuln) { e.vulnMult = p.vuln; e.vulnUntil = now + (p.vulnDur || 2000); }
+}
+
+function applyDamage(p, target) {
+  const victims = [target];
+  if (p.splashR) {
+    for (const [, e] of gs.enemies)
+      if (e !== target && Math.hypot(e.x-target.x, e.y-target.y) <= p.splashR * zs()) victims.push(e);
+  }
+  for (const e of victims) {
+    if (e === target || p.areaEffects) applyEffects(e, p); // effects first, so vulnerability counts
+    dealDamage(e, p.dmg, p);
+  }
 }
 
 // ─── 10. WAVE SYSTEM ─────────────────────────────────────────────────────────
@@ -1527,11 +1658,45 @@ function updateSelectedTowerPanel() {
   document.getElementById('sel-tower-dmg').textContent  = `Damage: ${t.dmg}`;
   document.getElementById('sel-tower-range').textContent= `Range: ${Math.round(t.range * metresPerUnit(t.lat))} m`;
   document.getElementById('sel-tower-kills').textContent= `Kills: ${t.kills}`;
+  // Level and special abilities
+  const path = t.path != null ? UPGRADE_PATHS[t.type][t.path] : null;
+  document.getElementById('sel-tower-lvl').textContent =
+    `Level: ${(t.lvl || 0) + (t.tier || 0) + 1}` + (path ? ` — ${path.name}` : '');
+  document.getElementById('sel-tower-name').textContent = path ? `${def.label} · ${path.tiers[t.tier-1].name}` : def.label;
+  const sp = [];
+  if (t.multishot > 1) sp.push(`${t.multishot} targets`);
+  if (t.critChance) sp.push(`${Math.round(t.critChance*100)}% crit ×${t.critMult}`);
+  if (t.pierce) sp.push(t.pierce >= 999 ? 'ignores armour' : `pierce ${t.pierce}`);
+  if (t.stunChance) sp.push(`${Math.round(t.stunChance*100)}% stun`);
+  if (t.areaEffects) sp.push('area effects');
+  if (t.spread) sp.push('poison spreads');
+  if (t.shred) sp.push(`-${t.shred} armour/hit`);
+  if (t.vuln) sp.push(`+${Math.round((t.vuln-1)*100)}% damage taken`);
+  const spEl = document.getElementById('sel-tower-special');
+  spEl.textContent = sp.length ? `Special: ${sp.join(', ')}` : '';
+
   const upgBtn = document.getElementById('upgrade-btn');
-  if (t.lvl < def.upgrades.length) {
-    const u = def.upgrades[t.lvl];
-    upgBtn.textContent = `Upgrade (${u.cost}g)`;
-    upgBtn.disabled = gs.gold < u.cost;
+  const info = document.getElementById('upgrade-info');
+  const choice = document.getElementById('path-choice');
+  const nx = nextUpgrade(t);
+  choice.style.display = nx.kind === 'choose' ? 'block' : 'none';
+  upgBtn.style.display = nx.kind === 'choose' ? 'none' : 'block';
+  info.textContent = '';
+  if (nx.kind === 'basic') {
+    upgBtn.textContent = `Upgrade (${nx.upg.cost}g)`;
+    upgBtn.disabled = gs.gold < nx.upg.cost;
+  } else if (nx.kind === 'path') {
+    upgBtn.textContent = `${nx.upg.name} (${nx.upg.cost}g)`;
+    upgBtn.disabled = gs.gold < nx.upg.cost;
+    info.textContent = `Next: ${nx.upg.desc}`;
+  } else if (nx.kind === 'choose') {
+    nx.paths.forEach((pth, i) => {
+      const b = document.getElementById('path-btn-' + i);
+      const first = pth.tiers[0];
+      b.style.setProperty('--pc', pth.color);
+      b.innerHTML = `<b>${pth.name}</b> — ${first.name} (${first.cost}g)<br>${first.desc}<br><span style="color:#889">then: ${pth.tiers[1].name} — ${pth.tiers[1].desc}</span>`;
+      b.disabled = gs.gold < first.cost;
+    });
   } else {
     upgBtn.textContent = 'Max level'; upgBtn.disabled = true;
   }
@@ -1665,11 +1830,17 @@ function drawTower(t, alpha) {
   ctx.fillText(TOWER_SYMBOLS[t.type] || '?', t.x, t.y + 1);
 
   // Level stars below
-  if (t.lvl > 0) {
+  const lvlTotal = (t.lvl || 0) + (t.tier || 0);
+  if (lvlTotal > 0) {
     ctx.font = '7px sans-serif';
     ctx.fillStyle = '#ffd700';
-    const stars = '★'.repeat(t.lvl);
-    ctx.fillText(stars, t.x, t.y + R + 5);
+    ctx.fillText('★'.repeat(lvlTotal), t.x, t.y + R + 5);
+  }
+  // Ring in the colour of the chosen upgrade path
+  if (t.path != null && UPGRADE_PATHS[t.type]) {
+    ctx.strokeStyle = UPGRADE_PATHS[t.type][t.path].color;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(t.x, t.y, R + 4, 0, Math.PI * 2); ctx.stroke();
   }
 
   ctx.restore();
@@ -1709,6 +1880,8 @@ function drawEnemies() {
     ctx.fillStyle = e.color;
     ctx.beginPath(); ctx.arc(e.x, e.y, e.sz, 0, Math.PI*2); ctx.fill();
     // Poison
+    if (gameNow() < (e.stunUntil || 0)) { ctx.strokeStyle = '#ffee66'; ctx.lineWidth = 2; ctx.setLineDash([3,3]); ctx.beginPath(); ctx.arc(e.x, e.y, e.sz+5, 0, Math.PI*2); ctx.stroke(); ctx.setLineDash([]); }
+    if (gameNow() < (e.vulnUntil || 0)) { ctx.fillStyle = '#ddaa22'; ctx.font = 'bold 9px sans-serif'; ctx.textAlign = 'center'; ctx.fillText('▼', e.x + e.sz + 4, e.y - e.sz); }
     if (e.poisonTicks > 0) { ctx.strokeStyle = '#77aa44'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(e.x, e.y, e.sz+2, 0, Math.PI*2); ctx.stroke(); }
     // HP bar
     const bw = e.sz*2.5, bh = 3;
@@ -1726,7 +1899,7 @@ function drawProjectiles() {
     ctx.save();
     ctx.fillStyle = p.color;
     ctx.shadowBlur = 6; ctx.shadowColor = p.color;
-    ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.crit ? 6 : 4, 0, Math.PI*2); ctx.fill();
     ctx.restore();
   }
 }
@@ -1833,12 +2006,10 @@ function saveGame() {
     location: { lat: center.lat, lng: center.lng, zoom: leafMap.getZoom(), label: currentLocationLabel },
     gold: gs.gold, lives: gs.lives, wave: gs.wave, score: gs.score, phase: gs.phase,
     base: (() => { const b = roadGraph.nodes.get(roadGraph.base); return b ? { lat: b.lat, lng: b.lng } : null; })(),
-    towers: [...gs.towers.values()].map(t => ({
-      type: t.type, lat: t.lat, lng: t.lng, lvl: t.lvl, kills: t.kills,
-      dmg: t.dmg, range: t.range, spd: t.spd, projSpd: t.projSpd,
-      slow: t.slow, slowDur: t.slowDur, splashR: t.splashR,
-      poisonTicks: t.poisonTicks, tickMs: t.tickMs,
-    })),
+    towers: [...gs.towers.values()].map(t => {
+      const { id, x, y, lastAttack, ...rest } = t; // every stat, incl. upgrade path
+      return rest;
+    }),
   };
   localStorage.setItem(SAVE_KEY, JSON.stringify(save));
 
