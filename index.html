@@ -268,7 +268,7 @@ body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; he
     <div class="stat"><span>Gold</span><span class="stat-val" id="hud-gold">150</span></div>
     <div class="stat"><span>Score</span><span class="stat-val" id="hud-score">0</span></div>
     <div id="wave-status">Place towers to defend</div>
-    <button id="move-base-btn" onclick="startMovingBase()" title="Before the first wave: move up to 300 m along the roads">🏰 Move base (max 300 m)</button>
+    <button id="move-base-btn" onclick="startMovingBase()" title="Before the first wave: move the base up to 300 m. Off-road, a road is built to it.">🏰 Move base (max 300 m)</button>
   </div>
 
   <div id="tower-panel">
@@ -791,7 +791,7 @@ function astar(startId, goalId) {
 // location). All enemy routes start at the map edges and end at that base.
 function buildRoutes() {
   roadGraph.routes = [];
-  roadGraph.base = null; roadGraph.entries = []; roadGraph.baseReach = null;
+  roadGraph.base = null; roadGraph.entries = []; roadGraph.builtRoads = []; roadGraph.netNodes = null;
   const allNodes = [...roadGraph.nodes.entries()];
   if (allNodes.length < 2) return;
 
@@ -855,14 +855,17 @@ function buildRoutes() {
 
   roadGraph.entries = entries.map(e => e.id);
   roadGraph.baseOrigin = baseId;
-  roadGraph.baseReach = computeBaseReach(baseId, BASE_MOVE_MAX_M);
+  // Road nodes the enemies can reach: a moved base gets connected to one of them
+  roadGraph.netNodes = new Set(allNodes.filter(([id]) => comp.get(id) === baseComp).map(([id]) => id));
   setBase(baseId);
 }
 
 // ─── Base position ───────────────────────────────────────────────────────────
-// Before the first wave the base can be moved up to BASE_MOVE_MAX_M metres
-// from its starting point, measured along the roads.
+// Before the first wave the base can be moved anywhere within BASE_MOVE_MAX_M
+// metres (straight line) of its starting point. If it is placed off-road, a new
+// road is built from the base to the nearest road the enemies can use.
 const BASE_MOVE_MAX_M = 300;
+const BUILT_NODE_ID = -1; // id of the base node when it sits off-road
 
 function metresBetween(a, b) {
   const R = 6371000, toR = Math.PI / 180;
@@ -871,26 +874,6 @@ function metresBetween(a, b) {
   return 2 * R * Math.asin(Math.sqrt(h));
 }
 
-// Road distance (m) from the start node to every node within maxM (Dijkstra)
-function computeBaseReach(startId, maxM) {
-  const dist = new Map([[startId, 0]]);
-  const open = [[0, startId]];
-  while (open.length) {
-    let bi = 0;
-    for (let i = 1; i < open.length; i++) if (open[i][0] < open[bi][0]) bi = i;
-    const [d, id] = open.splice(bi, 1)[0];
-    if (d > dist.get(id)) continue;
-    const n = roadGraph.nodes.get(id);
-    for (const nb of roadGraph.edges.get(id) || []) {
-      const m = roadGraph.nodes.get(nb); if (!m) continue;
-      const nd = d + metresBetween(n, m);
-      if (nd <= maxM && nd < (dist.get(nb) ?? Infinity)) { dist.set(nb, nd); open.push([nd, nb]); }
-    }
-  }
-  return dist;
-}
-
-// Put the base on a road node and lead every entry route to it
 function setBase(baseId) {
   roadGraph.base = baseId;
   roadGraph.routes = [];
@@ -921,52 +904,120 @@ function startMovingBase() {
   document.getElementById('move-base-btn').classList.add('selected');
 }
 
-// Reachable road node nearest the cursor (within 40 px), or null
-function baseSnapTarget(x, y) {
-  let best = null, bestD = 40;
-  for (const [id] of roadGraph.baseReach || []) {
+// Remove the road built for an earlier off-road base
+function removeBuiltRoad() {
+  for (const [a, b] of roadGraph.builtRoads || []) {
+    roadGraph.edges.set(a, (roadGraph.edges.get(a) || []).filter(x => x !== b));
+    roadGraph.edges.set(b, (roadGraph.edges.get(b) || []).filter(x => x !== a));
+  }
+  roadGraph.builtRoads = [];
+  roadGraph.nodes.delete(BUILT_NODE_ID);
+  roadGraph.edges.delete(BUILT_NODE_ID);
+}
+
+// Nearest road node (in pixels) that the enemies can reach
+function nearestNetNode(x, y) {
+  let best = null, bestD = Infinity;
+  for (const id of roadGraph.netNodes || []) {
     const n = roadGraph.nodes.get(id); if (!n) continue;
     const d = Math.hypot(n.x - x, n.y - y);
     if (d < bestD) { bestD = d; best = id; }
   }
-  return best;
+  return best == null ? null : { id: best, d: bestD };
+}
+
+function distToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay, l2 = dx*dx + dy*dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((px-ax)*dx + (py-ay)*dy) / l2)) : 0;
+  return Math.hypot(px - (ax + t*dx), py - (ay + t*dy));
+}
+
+// Where a base clicked at (x, y) would go, and whether that is allowed
+function planBase(x, y) {
+  const origin = roadGraph.nodes.get(roadGraph.baseOrigin);
+  if (!origin) return null;
+  const near = nearestNetNode(x, y);
+  if (!near) return null;
+  const road = roadGraph.nodes.get(near.id);
+  const snap = near.d < 12; // close enough to a road: sit on it, build nothing
+  const pos = snap ? { x: road.x, y: road.y, ...px2ll(road.x, road.y) } : { x, y, ...px2ll(x, y) };
+  if (snap) { pos.lat = road.lat; pos.lng = road.lng; }
+  let ok = metresBetween(origin, pos) <= BASE_MOVE_MAX_M;
+  for (const [, t] of gs.towers) {
+    if (Math.hypot(t.x - pos.x, t.y - pos.y) < 28) ok = false;               // on a tower
+    if (!snap && distToSegment(t.x, t.y, pos.x, pos.y, road.x, road.y) < 18) ok = false; // new road through a tower
+  }
+  return { ok, snap, roadId: near.id, road, pos };
 }
 
 function placeBaseAt(x, y) {
-  const id = baseSnapTarget(x, y);
-  if (id == null) return;
-  setBase(id);
+  const plan = planBase(x, y);
+  if (!plan || !plan.ok) return;
+  removeBuiltRoad();
+  if (plan.snap) {
+    setBase(plan.roadId);
+  } else {
+    const p = plan.pos;
+    roadGraph.nodes.set(BUILT_NODE_ID, { lat: p.lat, lng: p.lng, x: p.x, y: p.y });
+    roadGraph.edges.set(BUILT_NODE_ID, [plan.roadId]);
+    roadGraph.edges.set(plan.roadId, [...(roadGraph.edges.get(plan.roadId) || []), BUILT_NODE_ID]);
+    roadGraph.builtRoads = [[BUILT_NODE_ID, plan.roadId]];
+    setBase(BUILT_NODE_ID);
+  }
+  roadPixelSetDirty = true;
   cancelPlacement();
 }
 
-function drawBaseMovePreview() {
-  const reach = roadGraph.baseReach; if (!reach) return;
+// Place the base at a saved lat/lng (used when loading a saved game)
+function placeBaseAtLatLng(lat, lng) {
+  const p = ll2px(lat, lng);
+  placeBaseAt(p.x, p.y);
+}
+
+function metresToPx(lat, lng, m) {
+  const a = ll2px(lat, lng), b = ll2px(lat + m / 111320, lng);
+  return Math.abs(a.y - b.y);
+}
+
+function drawBuiltRoads() {
+  if (!roadGraph.builtRoads || !roadGraph.builtRoads.length) return;
   ctx.save();
-  // Roads the base may move along
-  ctx.lineWidth = 7; ctx.lineCap = 'round'; ctx.strokeStyle = 'rgba(120,255,140,0.45)';
-  ctx.beginPath();
-  for (const [id] of reach) {
-    const a = roadGraph.nodes.get(id);
-    for (const nb of roadGraph.edges.get(id) || []) {
-      if (!reach.has(nb) || nb < id) continue;
-      const b = roadGraph.nodes.get(nb);
-      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
-    }
+  ctx.lineCap = 'round';
+  for (const [a, b] of roadGraph.builtRoads) {
+    const na = roadGraph.nodes.get(a), nb = roadGraph.nodes.get(b); if (!na || !nb) continue;
+    ctx.lineWidth = 9; ctx.strokeStyle = 'rgba(200,160,90,0.85)';
+    ctx.beginPath(); ctx.moveTo(na.x, na.y); ctx.lineTo(nb.x, nb.y); ctx.stroke();
+    ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(80,55,25,0.9)'; ctx.setLineDash([6, 6]);
+    ctx.beginPath(); ctx.moveTo(na.x, na.y); ctx.lineTo(nb.x, nb.y); ctx.stroke();
+    ctx.setLineDash([]);
   }
-  ctx.stroke();
-  // Snapped ghost base under the cursor
-  const t = baseSnapTarget(mouseX, mouseY);
-  const n = t != null ? roadGraph.nodes.get(t) : null;
-  if (n) {
-    ctx.globalAlpha = 0.8;
-    ctx.beginPath(); ctx.arc(n.x, n.y, 20, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(120,255,140,0.25)'; ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = '#7fff8c'; ctx.stroke();
+  ctx.restore();
+}
+
+function drawBaseMovePreview() {
+  const origin = roadGraph.nodes.get(roadGraph.baseOrigin); if (!origin) return;
+  ctx.save();
+  // Area the base may be moved within
+  const r = metresToPx(origin.lat, origin.lng, BASE_MOVE_MAX_M);
+  ctx.beginPath(); ctx.arc(origin.x, origin.y, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(120,255,140,0.08)'; ctx.fill();
+  ctx.lineWidth = 2; ctx.setLineDash([8, 6]); ctx.strokeStyle = 'rgba(120,255,140,0.7)'; ctx.stroke();
+  ctx.setLineDash([]);
+
+  const plan = planBase(mouseX, mouseY);
+  if (plan) {
+    const col = plan.ok ? '#7fff8c' : '#ff7f7f';
+    if (!plan.snap) { // road that would be built
+      ctx.lineCap = 'round'; ctx.lineWidth = 8;
+      ctx.strokeStyle = plan.ok ? 'rgba(200,160,90,0.7)' : 'rgba(255,120,120,0.5)';
+      ctx.beginPath(); ctx.moveTo(plan.pos.x, plan.pos.y); ctx.lineTo(plan.road.x, plan.road.y); ctx.stroke();
+    }
+    ctx.globalAlpha = plan.ok ? 0.85 : 0.5;
+    ctx.beginPath(); ctx.arc(plan.pos.x, plan.pos.y, 20, 0, Math.PI * 2);
+    ctx.fillStyle = plan.ok ? 'rgba(120,255,140,0.25)' : 'rgba(255,120,120,0.25)'; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.stroke();
     ctx.font = '22px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText('🏰', n.x, n.y);
-  } else {
-    ctx.strokeStyle = '#ff7f7f'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(mouseX, mouseY, 14, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillText('🏰', plan.pos.x, plan.pos.y);
   }
   ctx.restore();
 }
@@ -1468,6 +1519,7 @@ const ROUTE_COLORS = ['#ff6644','#44ccff','#ffcc44','#cc44ff','#44ffaa'];
 function render() {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   drawRoads();
+  drawBuiltRoads();
   drawRoutes();
   drawTowers();
   drawEnemies();
@@ -1796,15 +1848,8 @@ function restoreSave(save) {
   gs.score = save.score;
   gs.phase = 'prep';
 
-  // Put the base back where it was (nearest road node the base could reach)
-  if (save.base && roadGraph.baseReach) {
-    let best = null, bestD = Infinity;
-    for (const [id] of roadGraph.baseReach) {
-      const d = metresBetween(roadGraph.nodes.get(id), save.base);
-      if (d < bestD) { bestD = d; best = id; }
-    }
-    if (best != null) setBase(best);
-  }
+  // Put the base back where it was
+  if (save.base) placeBaseAtLatLng(save.base.lat, save.base.lng);
 
   gs.towers.clear();
   for (const td of save.towers) {
