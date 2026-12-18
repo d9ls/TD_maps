@@ -6,6 +6,7 @@
 <title>Map Tower Defense — Gamla Stan</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <style>
+.dark-tiles { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9) saturate(0.6); }
 * { margin: 0; padding: 0; box-sizing: border-box; }
 body { background: #1a1a2e; color: #eee; font-family: 'Segoe UI', sans-serif; height: 100vh; overflow: hidden; display: flex; }
 
@@ -464,8 +465,10 @@ function startAtLocation(lat, lng, label) {
 function initMap(lat, lng) {
   const center = (lat && lng) ? [lat, lng] : MAP_CENTER;
   leafMap = L.map('map', { zoomControl: true }).setView(center, MAP_ZOOM);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-    attribution: '© OpenStreetMap contributors © CARTO', maxZoom: 19
+  // OpenStreetMap's own tiles (no API key needed), darkened with CSS (.dark-tiles)
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19, className: 'dark-tiles'
   }).addTo(leafMap);
 
   canvas = document.getElementById('game-canvas');
