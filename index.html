@@ -784,78 +784,75 @@ function astar(startId, goalId) {
   return null;
 }
 
+// One base to defend: the road node closest to the map centre (the chosen
+// location). All enemy routes start at the map edges and end at that base.
 function buildRoutes() {
   roadGraph.routes = [];
-  const bounds = leafMap.getBounds();
+  roadGraph.base = null;
   const allNodes = [...roadGraph.nodes.entries()];
-  if (allNodes.length < 10) return;
+  if (allNodes.length < 2) return;
 
-  const sw = bounds.getSouthWest(), ne = bounds.getNorthEast();
-  const latSpan = ne.lat - sw.lat, lngSpan = ne.lng - sw.lng;
-  const margin = 0.15;
-
-  // Classify nodes as boundary candidates
-  const boundary = allNodes.filter(([, n]) => {
-    const relLat = (n.lat - sw.lat) / latSpan;
-    const relLng = (n.lng - sw.lng) / lngSpan;
-    const onEdge = relLat < margin || relLat > 1-margin || relLng < margin || relLng > 1-margin;
-    const deadEnd = (roadGraph.edges.get(n.id) || []).length <= 1;
-    return onEdge || deadEnd;
-  });
-
-  if (boundary.length < 2) {
-    // Fallback: use outermost nodes
-    boundary.push(...allNodes.filter(([, n]) => {
-      const relLat = (n.lat - sw.lat) / latSpan;
-      const relLng = (n.lng - sw.lng) / lngSpan;
-      return relLat < 0.25 || relLat > 0.75 || relLng < 0.25 || relLng > 0.75;
-    }));
-  }
-
-  // Shuffle for variety
-  for (let i = boundary.length-1; i>0; i--) {
-    const j = Math.floor(Math.random()*(i+1));
-    [boundary[i], boundary[j]] = [boundary[j], boundary[i]];
-  }
-
-  // Find diverse pairs
   const W = canvas.width, H = canvas.height;
-  const minDist = Math.hypot(W, H) * 0.4;
-  const pairs = [];
-  const usedStarts = new Set();
+  const cx = W / 2, cy = H / 2;
 
-  for (let i = 0; i < boundary.length && pairs.length < 5; i++) {
-    const [aid, a] = boundary[i];
-    if (usedStarts.has(aid)) continue;
-    for (let j = i+1; j < boundary.length && pairs.length < 5; j++) {
-      const [bid, b] = boundary[j];
-      if (usedStarts.has(bid)) continue;
-      const d = Math.hypot(a.x - b.x, a.y - b.y);
-      if (d >= minDist) {
-        pairs.push([aid, bid]);
-        usedStarts.add(aid); usedStarts.add(bid);
-        break;
+  // Connected component of every node, so routes only use reachable nodes
+  const comp = new Map(), compSize = new Map();
+  for (const [id] of allNodes) {
+    if (comp.has(id)) continue;
+    const stack = [id]; comp.set(id, id); let size = 0;
+    while (stack.length) {
+      const cur = stack.pop(); size++;
+      for (const nb of roadGraph.edges.get(cur) || []) {
+        if (!comp.has(nb) && roadGraph.nodes.has(nb)) { comp.set(nb, id); stack.push(nb); }
       }
     }
+    compSize.set(id, size);
   }
 
-  // If no long pairs, just take any 3 pairs
-  if (pairs.length === 0 && boundary.length >= 2) {
-    for (let i = 0; i < Math.min(3, Math.floor(boundary.length/2)); i++) {
-      pairs.push([boundary[i*2][0], boundary[i*2+1][0]]);
-    }
+  // Base: closest node to the centre, preferring a large connected road network
+  const maxComp = Math.max(...compSize.values());
+  let baseId = null, bestD = Infinity;
+  for (const [id, n] of allNodes) {
+    if (compSize.get(comp.get(id)) < maxComp * 0.5) continue;
+    const d = Math.hypot(n.x - cx, n.y - cy);
+    if (d < bestD) { bestD = d; baseId = id; }
   }
+  if (baseId === null) return;
+  const base = roadGraph.nodes.get(baseId);
+  roadGraph.base = baseId;
+  const baseComp = comp.get(baseId);
 
-  for (const [startId, endId] of pairs) {
-    const path = astar(startId, endId);
+  // Entry candidates: reachable nodes near the visible edge of the map
+  const edgeM = Math.min(W, H) * 0.12;
+  const inView = n => n.x >= 0 && n.x <= W && n.y >= 0 && n.y <= H;
+  let cands = allNodes.filter(([id, n]) => comp.get(id) === baseComp && inView(n) &&
+    (n.x < edgeM || n.x > W - edgeM || n.y < edgeM || n.y > H - edgeM));
+  if (cands.length < 2) // fallback: the reachable nodes furthest from the base
+    cands = allNodes.filter(([id]) => comp.get(id) === baseComp && id !== baseId)
+      .sort((a, b) => Math.hypot(b[1].x-base.x, b[1].y-base.y) - Math.hypot(a[1].x-base.x, a[1].y-base.y))
+      .slice(0, 20);
+
+  // Pick up to 4 entries spread around the base (different directions)
+  const minBaseDist = Math.min(W, H) * 0.3;
+  for (let i = cands.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1)); [cands[i], cands[j]] = [cands[j], cands[i]];
+  }
+  const entries = [];
+  for (const [id, n] of cands) {
+    if (entries.length >= 4) break;
+    if (Math.hypot(n.x - base.x, n.y - base.y) < minBaseDist) continue;
+    const ang = Math.atan2(n.y - base.y, n.x - base.x);
+    const tooClose = entries.some(e => {
+      let d = Math.abs(e.ang - ang); if (d > Math.PI) d = 2 * Math.PI - d;
+      return d < Math.PI / 3;
+    });
+    if (!tooClose) entries.push({ id, ang });
+  }
+  if (entries.length === 0 && cands.length) entries.push({ id: cands[0][0] });
+
+  for (const e of entries) {
+    const path = astar(e.id, baseId);
     if (path && path.length >= 3) roadGraph.routes.push(path);
-  }
-
-  // Fallback: at least one route
-  if (roadGraph.routes.length === 0 && allNodes.length >= 2) {
-    const s = allNodes[0][0], e = allNodes[allNodes.length-1][0];
-    const path = astar(s, e);
-    if (path) roadGraph.routes.push(path);
   }
 }
 
@@ -1383,13 +1380,20 @@ function drawRoutes() {
       i === 0 ? ctx.moveTo(n.x, n.y) : ctx.lineTo(n.x, n.y);
     }
     ctx.stroke();
-    // Entry/exit markers
+    // Entry marker
     const first = roadGraph.nodes.get(route[0]);
-    const last  = roadGraph.nodes.get(route[route.length-1]);
-    if (first && last) {
-      drawMarker(first.x, first.y, '▶', ROUTE_COLORS[ri % ROUTE_COLORS.length]);
-      drawMarker(last.x,  last.y,  '★', ROUTE_COLORS[ri % ROUTE_COLORS.length]);
-    }
+    if (first) drawMarker(first.x, first.y, '▶', ROUTE_COLORS[ri % ROUTE_COLORS.length]);
+  }
+  ctx.setLineDash([]);
+  // The single base everyone attacks
+  const base = roadGraph.base != null ? roadGraph.nodes.get(roadGraph.base) : null;
+  if (base) {
+    const pulse = 1 + 0.12 * Math.sin(performance.now() / 300);
+    ctx.beginPath(); ctx.arc(base.x, base.y, 20 * pulse, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(233,69,96,0.25)'; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = '#e94560'; ctx.stroke();
+    ctx.font = '22px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('🏰', base.x, base.y);
   }
   ctx.setLineDash([]); ctx.restore();
 }
